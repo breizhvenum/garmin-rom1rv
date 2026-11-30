@@ -128,6 +128,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     private var transfer: Transfer? = null
     private var transferIsDirectory = false
     private var transferName = ""
+    private var lastDirSummary = ""
 
     private class Transfer(var size: Int = -1, var buf: ByteArray = ByteArray(0), var pos: Int = 0, var crc: Int = 0)
 
@@ -610,7 +611,12 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         val p = opPromise ?: return
         opPromise = null
         try {
-            if (transferIsDirectory) p.resolve(parseDirectory(t.buf))
+            if (transferIsDirectory) {
+                val arr = parseDirectory(t.buf)
+                tr("dir:" + lastDirSummary)
+                if (arr.size() == 0) p.reject("EMPTY", "Aucune activit\u00e9 dans le r\u00e9pertoire de la montre (" + lastDirSummary + ")")
+                else p.resolve(arr)
+            }
             else {
                 val dir = File(reactContext.cacheDir, "garmin_ble"); dir.mkdirs()
                 val dest = File(dir, transferName.replace(Regex("[^A-Za-z0-9._-]"), "_"))
@@ -625,16 +631,25 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         val fmt = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT)
         class E(val index: Int, val size: Int, val date: Long)
         val list = ArrayList<E>()
+        val counts = java.util.TreeMap<String, Int>()
+        val actFlags = ArrayList<String>()
+        var total = 0
         while (bb.remaining() >= 16) {
             val index = bb.short.toInt() and 0xFFFF
             val dataType = bb.get().toInt() and 0xFF
             val subType = bb.get().toInt() and 0xFF
-            bb.short; bb.get(); bb.get()                       // file number, specific flags, file flags
+            bb.short; bb.get()                                  // file number, specific flags
+            val fflags = bb.get().toInt() and 0xFF
             val size = bb.int
+            total++
+            counts.merge("$dataType/$subType", 1, Int::plus)
+            if (dataType == 128 && subType == 4 && actFlags.size < 6) actFlags.add("f${Integer.toHexString(fflags)}s$size")
             val date = (bb.int.toLong() and 0xFFFFFFFFL) + GARMIN_EPOCH
             if (dataType == 128 && subType == 4 && size > 0) list.add(E(index, size, date * 1000L))   // ACTIVITY
         }
         list.sortByDescending { it.date }
+        lastDirSummary = "r\u00e9pertoire ${b.size} octets, $total entr\u00e9es [" + counts.entries.joinToString(" ") { "${it.key}x${it.value}" } + "]" +
+            (if (actFlags.isNotEmpty()) " activit\u00e9s: " + actFlags.joinToString(",") else "")
         val arr = Arguments.createArray()
         for (e in list) {
             val m = Arguments.createMap()
