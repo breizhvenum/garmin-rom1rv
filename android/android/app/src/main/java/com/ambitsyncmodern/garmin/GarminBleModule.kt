@@ -89,7 +89,10 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         private const val T_DEVICE_INFORMATION = 5024
         private const val T_SYSTEM_EVENT = 5030
         private const val T_SUPPORTED_FILE_TYPES = 5031
+        private const val T_PROTOBUF_REQUEST = 5043
+        private const val T_PROTOBUF_RESPONSE = 5044
         private const val T_CONFIGURATION = 5050
+        private const val SERVICE_FILE_TRANSFER = 0x2018
         private const val T_CURRENT_TIME_REQUEST = 5052
         private const val T_AUTH_NEGOTIATION = 5101
         private const val GARMIN_EPOCH = 631065600L
@@ -129,6 +132,24 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     private var transferIsDirectory = false
     private var transferName = ""
     private var lastDirSummary = ""
+
+    // ---- FileAccess (recent watches: list + pull through protobuf and a Multi-Link pipe) ------------
+    private enum class Fo { NONE, LIST, PULL, REG, PIPE }
+    private var fo = Fo.NONE
+    private var foMode = false
+    private val foItems = ArrayList<GarminFileAccessProto.Item>()
+    private val foNames = HashMap<Long, String>()
+    private var foSession: Long? = null
+    private var foReq = 0
+    private var foNextId = 1
+    private var foBuf: ByteArray? = null
+    private var foPages = 0
+    private var pipeHandle = -1
+    private var pipeStarted = false
+    private var pipeBuf = ByteArrayOutputStream()
+    private var pipeThandle = 0
+    private var pipeTimer: Runnable? = null
+    private var curItem: GarminFileAccessProto.Item? = null
 
     private class Transfer(var size: Int = -1, var buf: ByteArray = ByteArray(0), var pos: Int = 0, var crc: Int = 0)
 
@@ -266,6 +287,8 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         sendChar = null; recvChar = null
         cobs.reset(); writeQueue.clear(); writing = false
         transfer = null; opPromise = null
+        fo = Fo.NONE; foMode = false; pipeHandle = -1; foItems.clear(); foNames.clear(); foBuf = null
+        pipeTimer?.let { h.removeCallbacks(it) }; pipeTimer = null
         idleTimeout?.let { h.removeCallbacks(it) }; idleTimeout = null
     }
 
@@ -414,6 +437,15 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
                 1 -> {                                                  // REGISTER_ML_RESP
                     val service = m.short.toInt(); val status = m.get().toInt()
                     tr("ML$service=$status")
+                    if (service == SERVICE_FILE_TRANSFER) {
+                        if (fo != Fo.REG) return
+                        if (status != 0) { failOp("PIPE_REFUSED", "La montre refuse le canal de transfert de fichiers (code $status)"); return }
+                        pipeHandle = m.get().toInt() and 0xFF
+                        pipeStarted = false; pipeBuf = ByteArrayOutputStream(); fo = Fo.PIPE
+                        enqueueRaw(byteArrayOf(pipeHandle.toByte(), 0, 0, (pipeThandle and 0xFF).toByte(), ((pipeThandle shr 8) and 0xFF).toByte(), 0, 0))
+                        armIdle()
+                        return
+                    }
                     if (service == 1) {
                         if (status != 0) {
                             if (registerTries++ < 2) { h.postDelayed({ if (connectPromise != null) enqueueRaw(mlCloseAll()) }, 2000); return }
@@ -423,8 +455,14 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
                         gfdiHandle = m.get().toInt() and 0xFF
                     }
                 }
+                3, 2 -> {                                               // a handle was closed (by the watch when a pull ends)
+                    val service = m.short.toInt() and 0xFFFF; val closed = m.get().toInt() and 0xFF
+                    tr("MLclose$service/$closed")
+                    if (service == SERVICE_FILE_TRANSFER && fo == Fo.PIPE && closed == pipeHandle) tryFinishPipe(true)
+                }
             }
         } else if (handle == gfdiHandle) feedCobs(v, 1)
+        else if (handle == pipeHandle && pipeHandle >= 0) onPipe(v)
     }
 
     private fun feedCobs(v: ByteArray, off: Int) {
@@ -529,6 +567,11 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
                     sendGfdi(gfdi(T_RESPONSE) { putShort(type.toShort()); put(0); put(0); put(unk.toByte()); putInt(flags) })
                 }
                 T_FILE_TRANSFER_DATA -> onFileData(p)
+                T_PROTOBUF_RESPONSE -> onProtoResponse(p)
+                T_PROTOBUF_REQUEST -> {      // the watch asks us something: decline (we only read files)
+                    val id = p.short.toInt() and 0xFFFF; val off = p.int
+                    sendGfdi(gfdi(T_RESPONSE) { putShort(T_PROTOBUF_REQUEST.toShort()); put(0); putShort(id.toShort()); putInt(off); put(1); put(100) })
+                }
                 else -> sendGfdi(ack(type, 2))   // UNSUPPORTED: we only read files
             }
         } catch (e: Exception) {
@@ -591,14 +634,17 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         if (t.pos >= t.size) finishTransfer() else armIdle()
     }
 
-    private fun armIdle() {
+    private fun armIdle(ms: Long = IDLE_TIMEOUT_MS, onExpire: (() -> Unit)? = null) {
         idleTimeout?.let { h.removeCallbacks(it) }
-        val r = Runnable { failOp("TIMEOUT", "La montre n'envoie plus rien (délai de ${IDLE_TIMEOUT_MS / 1000} s dépassé)") }
-        idleTimeout = r; h.postDelayed(r, IDLE_TIMEOUT_MS)
+        val r = Runnable { if (onExpire != null) onExpire() else failOp("TIMEOUT", "La montre n'envoie plus rien (délai de ${ms / 1000} s dépassé)") }
+        idleTimeout = r; h.postDelayed(r, ms)
     }
 
     private fun failOp(code: String, msg: String) {
         idleTimeout?.let { h.removeCallbacks(it) }; idleTimeout = null
+        pipeTimer?.let { h.removeCallbacks(it) }; pipeTimer = null
+        if (pipeHandle >= 0) { enqueueRaw(mlRequest(2) { putShort(SERVICE_FILE_TRANSFER.toShort()); put(pipeHandle.toByte()) }); pipeHandle = -1 }
+        fo = Fo.NONE; foBuf = null
         transfer = null
         val p = opPromise; opPromise = null
         p?.reject(code, withTrace(msg))
@@ -665,7 +711,12 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     private fun startTransfer(index: Int, directory: Boolean, name: String, promise: Promise) {
         if (!ready) { promise.reject("NOT_CONNECTED", "Montre non connectée en Bluetooth"); return }
         if (opPromise != null) { promise.reject("BUSY", "Un transfert est déjà en cours"); return }
-        opPromise = promise; transfer = Transfer(); transferIsDirectory = directory; transferName = name
+        opPromise = promise; transferIsDirectory = directory; transferName = name
+        sendLegacyDownload(index)
+    }
+
+    private fun sendLegacyDownload(index: Int) {
+        transfer = Transfer()
         armIdle()
         sendGfdi(gfdi(T_DOWNLOAD_REQUEST) {
             putShort(index.toShort()); putInt(0); put(1)    // index, offset 0, request type NEW
@@ -673,13 +724,163 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         })
     }
 
+    // ---- FileAccess flow ---------------------------------------------------------------------------
+    private fun takeId(): Int { val id = foNextId; foNextId = if (foNextId >= 0xFFFF) 1 else foNextId + 1; return id }
+
+    private fun sendProtobuf(id: Int, smart: ByteArray) =
+        sendGfdi(gfdi(T_PROTOBUF_REQUEST) { putShort(id.toShort()); putInt(0); putInt(smart.size); putInt(smart.size); put(smart) })
+
+    private fun startFoList(promise: Promise) {
+        if (!ready) { promise.reject("NOT_CONNECTED", "Montre non connect\u00e9e en Bluetooth"); return }
+        if (opPromise != null) { promise.reject("BUSY", "Un transfert est d\u00e9j\u00e0 en cours"); return }
+        opPromise = promise; transferIsDirectory = true; transferName = ""
+        foItems.clear(); foNames.clear(); foSession = null; foMode = false; foPages = 0; foBuf = null
+        fo = Fo.LIST
+        foReq = takeId(); sendProtobuf(foReq, GarminFileAccessProto.listRequest(null))
+        armIdle(8000) {                       // no answer: an older watch, use the classic directory
+            tr("fa-timeout"); fo = Fo.NONE; foBuf = null; sendLegacyDownload(0)
+        }
+    }
+
+    private fun nameOf(it: GarminFileAccessProto.Item): String? = it.typeName ?: it.typeKey?.let { k -> foNames[k] }
+
+    private fun onProtoResponse(p: ByteBuffer) {
+        val id = p.short.toInt() and 0xFFFF
+        val off = p.int.toLong() and 0xFFFFFFFFL
+        val total = p.int.toLong() and 0xFFFFFFFFL
+        val len = p.int
+        val data = ByteArray(minOf(maxOf(len, 0), p.remaining())); p.get(data)
+        sendGfdi(gfdi(T_RESPONSE) { putShort(T_PROTOBUF_RESPONSE.toShort()); put(0); putShort(id.toShort()); putInt(off.toInt()); put(0); put(0) })
+        if ((fo != Fo.LIST && fo != Fo.PULL) || id != foReq) return
+        val cur = if (off == 0L) ByteArray(0) else (foBuf ?: ByteArray(0))
+        if (cur.size.toLong() != off) { failOp("FILEACCESS", "R\u00e9ponse FileAccess dans le d\u00e9sordre"); return }
+        val all = cur + data
+        if (all.size < total) { foBuf = all; armIdle(); return }
+        foBuf = null
+        val r = GarminFileAccessProto.decode(all)
+        if (r == null) { failOp("FILEACCESS", "R\u00e9ponse FileAccess illisible (${all.size} octets)"); return }
+        onFoResponse(r)
+    }
+
+    private fun onFoResponse(r: GarminFileAccessProto.Response) {
+        if (r is GarminFileAccessProto.Response.List && fo == Fo.LIST) {
+            for (it in r.items) { val n = it.typeName; val k = it.typeKey; if (n != null && k != null) foNames[k] = n; foItems.add(it) }
+            if (r.status != null && r.status != 0L) tr("list-status=${r.status}")
+            if (r.sessionId != null && foPages++ < 40) {
+                foSession = r.sessionId
+                foReq = takeId(); sendProtobuf(foReq, GarminFileAccessProto.listRequest(foSession)); armIdle()
+            } else finishFoList()
+        } else if (r is GarminFileAccessProto.Response.Pull && fo == Fo.PULL) {
+            val handle = r.handle
+            if (!(r.result == null || r.result == 0L) || handle == null) {
+                failOp("PULL_REFUSED", "La montre refuse d'envoyer ce fichier (r\u00e9sultat ${r.result}, erreur ${r.error})"); return
+            }
+            pipeThandle = (handle and 0xFFFF).toInt()
+            fo = Fo.REG
+            enqueueRaw(mlRequest(0) { putShort(SERVICE_FILE_TRANSFER.toShort()); put(0) })
+            armIdle()
+        } else tr("fa-unexpected")
+    }
+
+    private fun itemDate(it: GarminFileAccessProto.Item): Long {
+        val ts = if (it.modified != 0L) it.modified else ((it.uidMost ushr 32) and 0xFFFFFFFFL)
+        return (ts + GARMIN_EPOCH) * 1000L
+    }
+
+    private fun finishFoList() {
+        idleTimeout?.let { h.removeCallbacks(it) }; idleTimeout = null
+        fo = Fo.NONE
+        val p = opPromise ?: return
+        if (foItems.isEmpty()) { tr("fa-empty"); sendLegacyDownload(0); return }   // nothing there: try the classic directory
+        foMode = true
+        opPromise = null
+        val counts = java.util.TreeMap<String, Int>()
+        for (it in foItems) counts.merge(nameOf(it) ?: "?", 1, Int::plus)
+        lastDirSummary = "FileAccess ${foItems.size} \u00e9l\u00e9ments [" + counts.entries.joinToString(" ") { "${it.key}x${it.value}" } + "]"
+        tr("fa:" + lastDirSummary)
+        val fmt = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT)
+        val acts = ArrayList<Pair<Int, GarminFileAccessProto.Item>>()
+        foItems.forEachIndexed { i, it -> if (nameOf(it) == "FIT_TYPE_4" && it.size > 0) acts.add(i to it) }
+        acts.sortByDescending { itemDate(it.second) }
+        if (acts.isEmpty()) { p.reject("EMPTY", "Aucune activit\u00e9 dans la liste de la montre ($lastDirSummary)"); return }
+        val arr = Arguments.createArray()
+        for ((i, it) in acts) {
+            val m = Arguments.createMap()
+            m.putInt("index", i)
+            m.putString("name", "ACTIVITY_${fmt.format(Date(itemDate(it)))}.fit")
+            m.putDouble("size", it.size.toDouble())
+            m.putDouble("date", itemDate(it).toDouble())
+            arr.pushMap(m)
+        }
+        p.resolve(arr)
+    }
+
+    private fun startFoPull(index: Int, name: String, promise: Promise) {
+        val item = foItems.getOrNull(index)
+        if (!ready || item == null) { promise.reject("NOT_CONNECTED", "Fichier ou montre indisponible"); return }
+        if (opPromise != null) { promise.reject("BUSY", "Un transfert est d\u00e9j\u00e0 en cours"); return }
+        opPromise = promise; transferIsDirectory = false; transferName = name; curItem = item
+        fo = Fo.PULL
+        foReq = takeId(); sendProtobuf(foReq, GarminFileAccessProto.pullRequest(item.raw))
+        armIdle()
+    }
+
+    private fun onPipe(v: ByteArray) {
+        val payload = v.copyOfRange(1, v.size)
+        if (!pipeStarted) {
+            if (payload.size >= 3 && payload[0] == 0.toByte() && payload[1] == 0.toByte() && payload[2] == 0.toByte()) { pipeStarted = true; tr("pipe-ok"); armIdle() }
+            else failOp("PIPE_REFUSED", "Le canal de transfert ne s'est pas ouvert (${payload.take(8).joinToString("") { "%02x".format(it) }})")
+            return
+        }
+        pipeBuf.write(payload)
+        armIdle()
+        pipeTimer?.let { h.removeCallbacks(it) }
+        val t = Runnable { tryFinishPipe(false) }
+        pipeTimer = t; h.postDelayed(t, 1500)
+    }
+
+    // The pulled file is a zlib stream; done when it inflates completely.
+    private fun tryFinishPipe(force: Boolean) {
+        if (fo != Fo.PIPE) return
+        val data = pipeBuf.toByteArray()
+        val inf = java.util.zip.Inflater()
+        val out = ByteArrayOutputStream()
+        var done = false
+        try {
+            inf.setInput(data)
+            val buf = ByteArray(8192)
+            while (!inf.finished()) {
+                val n = inf.inflate(buf)
+                if (n == 0 && (inf.needsInput() || inf.needsDictionary())) break
+                out.write(buf, 0, n)
+            }
+            done = inf.finished()
+        } catch (e: java.util.zip.DataFormatException) {
+            inf.end(); failOp("INFLATE", "Fichier re\u00e7u illisible (${data.size} octets)"); return
+        }
+        inf.end()
+        if (!done) { if (force) failOp("INFLATE", "Fichier incomplet (${data.size} octets re\u00e7us)"); return }
+        val p = opPromise
+        idleTimeout?.let { h.removeCallbacks(it) }; idleTimeout = null
+        pipeTimer?.let { h.removeCallbacks(it) }; pipeTimer = null
+        if (pipeHandle >= 0) { enqueueRaw(mlRequest(2) { putShort(SERVICE_FILE_TRANSFER.toShort()); put(pipeHandle.toByte()) }); pipeHandle = -1 }
+        fo = Fo.NONE; opPromise = null
+        try {
+            val dir = File(reactContext.cacheDir, "garmin_ble"); dir.mkdirs()
+            val dest = File(dir, transferName.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+            dest.writeBytes(out.toByteArray())
+            tr("got ${data.size}->${out.size()}")
+            p?.resolve(dest.absolutePath)
+        } catch (e: Exception) { p?.reject("TRANSFER_ERROR", e.message ?: e.toString()) }
+    }
+
     // Directory of the watch (file index 0): the ACTIVITY entries, newest first.
     @ReactMethod
-    fun listActivities(promise: Promise) { h.post { startTransfer(0, true, "", promise) } }
+    fun listActivities(promise: Promise) { h.post { startFoList(promise) } }
 
     // One file: copied into the app cache, the path comes back.
     @ReactMethod
-    fun download(index: Int, name: String, promise: Promise) { h.post { startTransfer(index, false, name, promise) } }
+    fun download(index: Int, name: String, promise: Promise) { h.post { if (foMode) startFoPull(index, name, promise) else startTransfer(index, false, name, promise) } }
 
     @ReactMethod fun addListener(eventName: String) {}
     @ReactMethod fun removeListeners(count: Int) {}

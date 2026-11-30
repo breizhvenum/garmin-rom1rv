@@ -11,3 +11,15 @@ l'origine) pour ce fichier.
 
 This file re-implements, in Kotlin, the small part of the Garmin Bluetooth LE protocol needed to read
 activity files, following the Gadgetbridge project (GNU AGPL v3).
+
+## FileAccess (montres récentes) / recent watches
+
+`GarminFileAccessProto.kt` et la partie « FileAccess » de `GarminBleModule.kt` utilisent le protocole de
+liste et de téléchargement de fichiers des montres récentes (messages protobuf 5043/5044, canal Multi-Link
+0x2018). Les faits du protocole (numéros de messages et de champs) ont été relevés dans le projet
+[NOOP](https://github.com/vuongvm812/noop) (licence PolyForm Noncommercial). Aucun de ses codes n'est
+copié : le code est une écriture indépendante. Si tu veux être strict sur la provenance, relis ce point avant
+de publier.
+
+The FileAccess protocol facts (message ids, field numbers) were read from the NOOP project
+(PolyForm Noncommercial); no code was copied, the implementation here is independent.
