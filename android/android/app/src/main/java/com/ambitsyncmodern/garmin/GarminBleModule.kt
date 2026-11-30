@@ -88,6 +88,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         private const val T_FILE_TRANSFER_DATA = 5004
         private const val T_DEVICE_INFORMATION = 5024
         private const val T_SYSTEM_EVENT = 5030
+        private const val T_SUPPORTED_FILE_TYPES = 5031
         private const val T_CONFIGURATION = 5050
         private const val T_CURRENT_TIME_REQUEST = 5052
         private const val T_AUTH_NEGOTIATION = 5101
@@ -115,7 +116,12 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     private var connectPromise: Promise? = null
     private var connectTimeout: Runnable? = null
     private var bondReceiver: BroadcastReceiver? = null
-    private var ready = false              // handshake finished (Configuration exchanged)
+    private var ready = false              // handshake finished (Configuration exchanged, watch answers)
+    private var configDone = false
+    private var registerTries = 0
+    private val trace = ArrayDeque<String>()
+    private fun tr(s: String) { trace.addLast(s); while (trace.size > 40) trace.removeFirst() }
+    private fun withTrace(msg: String) = if (trace.isEmpty()) msg else msg + " | " + trace.toList().takeLast(14).joinToString(", ")
 
     private var opPromise: Promise? = null // list or download in flight
     private var idleTimeout: Runnable? = null
@@ -255,7 +261,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun resetSession() {
-        ready = false; multiLink = false; gfdiHandle = 0; mtu = 23
+        ready = false; configDone = false; registerTries = 0; trace.clear(); multiLink = false; gfdiHandle = 0; mtu = 23
         sendChar = null; recvChar = null
         cobs.reset(); writeQueue.clear(); writing = false
         transfer = null; opPromise = null
@@ -266,7 +272,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         connectTimeout?.let { h.removeCallbacks(it) }; connectTimeout = null
         val p = connectPromise; connectPromise = null
         closeGatt()
-        p?.reject(code, msg)
+        p?.reject(code, withTrace(msg))
     }
 
     @SuppressLint("MissingPermission")
@@ -406,8 +412,13 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
                 6 -> enqueueRaw(mlRegisterGfdi())                       // CLOSE_ALL_RESP -> open GFDI
                 1 -> {                                                  // REGISTER_ML_RESP
                     val service = m.short.toInt(); val status = m.get().toInt()
+                    tr("ML$service=$status")
                     if (service == 1) {
-                        if (status != 0) { failConnect("REGISTER_FAILED", "La montre refuse la session de synchronisation (code $status). Ferme Garmin Connect et réessaie."); return }
+                        if (status != 0) {
+                            if (registerTries++ < 2) { h.postDelayed({ if (connectPromise != null) enqueueRaw(mlCloseAll()) }, 2000); return }
+                            failConnect("REGISTER_FAILED", "La montre refuse la session de synchronisation (code $status). Ferme Garmin Connect et réessaie.")
+                            return
+                        }
                         gfdiHandle = m.get().toInt() and 0xFF
                     }
                 }
@@ -423,6 +434,10 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     private fun enqueueRaw(data: ByteArray) { writeQueue.addLast(data); pumpWrites() }
 
     private fun sendGfdi(msg: ByteArray) {
+        if (msg.size >= 6) {
+            val t = (msg[2].toInt() and 0xFF) or ((msg[3].toInt() and 0xFF) shl 8)
+            tr(if (t == T_RESPONSE) "->ack${(msg[4].toInt() and 0xFF) or ((msg[5].toInt() and 0xFF) shl 8)}" else "->$t")
+        }
         val payload = cobs.encode(msg)
         val max = (mtu - 3 - (if (multiLink) 1 else 0)).coerceAtLeast(19)
         var pos = 0
@@ -472,6 +487,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         if (size != m.size) { Log.w(TAG, "bad GFDI length $size vs ${m.size}"); return }
         if ((bb.getShort(size - 2).toInt() and 0xFFFF) != crc16(0, m, 0, size - 2)) { Log.w(TAG, "bad GFDI CRC"); return }
         val type = bb.short.toInt() and 0xFFFF
+        tr(if (type == T_RESPONSE && size >= 9) "<-ack${(m[4].toInt() and 0xFF) or ((m[5].toInt() and 0xFF) shl 8)}/${m[6].toInt() and 0xFF}" else "<-$type")
         val p = ByteBuffer.wrap(m, 4, size - 6).slice().order(ByteOrder.LITTLE_ENDIAN)
         try {
             when (type) {
@@ -516,19 +532,27 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun afterConfiguration() {
+        if (configDone) return
+        configDone = true
         sendGfdi(gfdi(T_SYSTEM_EVENT) { put(EV_TIME_UPDATED.toByte()); put(0) })
         sendGfdi(gfdi(T_SYSTEM_EVENT) { put(EV_SYNC_READY.toByte()); put(0) })
-        if (!ready) {
-            ready = true
-            connectTimeout?.let { h.removeCallbacks(it) }; connectTimeout = null
-            val p = connectPromise; connectPromise = null
-            p?.resolve(true)
-        }
+        sendGfdi(gfdi(T_SUPPORTED_FILE_TYPES) { })     // like Gadgetbridge: the answer shows the watch is ready
+        h.postDelayed({ finishReady() }, 6000)           // fallback if it never answers
+    }
+
+    private fun finishReady() {
+        if (ready || connectPromise == null) return
+        ready = true
+        tr("ready")
+        connectTimeout?.let { h.removeCallbacks(it) }; connectTimeout = null
+        val p = connectPromise; connectPromise = null
+        p?.resolve(true)
     }
 
     // ---- file download ---------------------------------------------------------------------------------
     private fun onResponse(p: ByteBuffer) {
         val orig = p.short.toInt() and 0xFFFF
+        if (orig == T_SUPPORTED_FILE_TYPES) { h.postDelayed({ finishReady() }, 800); return }
         if (orig != T_DOWNLOAD_REQUEST) return
         val status = p.get().toInt()
         if (status != 0) { failOp("DOWNLOAD_REFUSED", "La montre a refusé la demande (code $status)"); return }
@@ -570,7 +594,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         idleTimeout?.let { h.removeCallbacks(it) }; idleTimeout = null
         transfer = null
         val p = opPromise; opPromise = null
-        p?.reject(code, msg)
+        p?.reject(code, withTrace(msg))
     }
 
     private fun finishTransfer() {
