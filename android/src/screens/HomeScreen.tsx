@@ -46,7 +46,7 @@ import { getKnownMagene, setKnownMagene, getProfileSyncMode, setProfileSyncMode,
 import { diffProfile, fmtProfile, PROFILE_LABELS } from '../services/MageneProfileSync';
 import { getAthleteThresholds } from '../services/ApiIntervalsIcu';
 import { syncGarminActivities, GarminActivitySyncState } from '../services/GarminActivityService';
-import { importFromWatch } from '../services/ImportFromWatch';
+import { importFromWatch, importFromBluetooth, findBleWatches, getSavedBleWatch, saveBleWatch, BleWatch } from '../services/ImportFromWatch';
 import { kailashDeviceProvider } from '../services/devices/KailashDeviceProvider';
 import { ambitBleDeviceProvider } from '../services/devices/AmbitBleDeviceProvider';
 import { decodeDeviceHistory, KailashHistory } from '../services/KailashHistoryReader';
@@ -533,6 +533,45 @@ export default function HomeScreen() {
       setWatchMsg(L(`${r.onWatch} activité(s) récente(s) sur la montre : ${r.imported} ajoutée(s), ${r.exists} déjà présente(s)`, `${r.onWatch} recent activity(ies) on the watch: ${r.imported} added, ${r.exists} already present`) +
         (r.skipped ? L(`, ${r.skipped} déjà lue(s)`, `, ${r.skipped} already read`) : '') + (r.deleted ? L(`, ${r.deleted} supprimée(s) avant`, `, ${r.deleted} deleted before`) : '') + (r.failed ? L(`, ${r.failed} illisible(s)`, `, ${r.failed} unreadable`) : '') + '.');
       setWatchDone(true);
+    } catch (e: any) {
+      setWatchMsg(e?.message ?? t.unknownError);
+    } finally {
+      watchBusyRef.current = false;
+      setWatchBusy(false);
+    }
+  }
+
+  // Same import without the cable: Bluetooth LE, read-only. The watch chosen once is remembered.
+  async function autoBleImport() {
+    if (watchBusyRef.current) return;
+    watchBusyRef.current = true;
+    stopSearchTimers();
+    setDeviceType('garmin');
+    setWatchDone(false);
+    setWatchMsg('');
+    setWatchBusy(true);
+    try {
+      let w: BleWatch | null = await getSavedBleWatch();
+      if (!w) {
+        const found = await findBleWatches();
+        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée en Bluetooth. Allume le Bluetooth, approche la montre et associe-la au téléphone, puis réessaie.', 'No Garmin watch found over Bluetooth. Turn Bluetooth on, bring the watch close and pair it with the phone, then try again.'));
+        if (found.length === 1) w = found[0];
+        else w = await new Promise<BleWatch | null>(resolve => {
+          Alert.alert(L('Quelle montre ?', 'Which watch?'), '', [
+            ...found.slice(0, 3).map(f => ({ text: f.name, onPress: () => resolve(f) })),
+          ], { cancelable: true, onDismiss: () => resolve(null) });
+        });
+        if (!w) throw new Error(L('Aucune montre choisie.', 'No watch chosen.'));
+      }
+      try {
+        const r = await importFromBluetooth(w.address, 10);
+        await saveBleWatch(w);
+        setWatchMsg(L(`${r.onWatch} activité(s) récente(s) sur la montre : ${r.imported} ajoutée(s), ${r.exists} déjà présente(s)`, `${r.onWatch} recent activity(ies) on the watch: ${r.imported} added, ${r.exists} already present`) +
+          (r.skipped ? L(`, ${r.skipped} déjà lue(s)`, `, ${r.skipped} already read`) : '') + (r.failed ? L(`, ${r.failed} illisible(s)`, `, ${r.failed} unreadable`) : '') + '.');
+      } catch (e) {
+        await saveBleWatch(null);   // search again next time: the address may be wrong
+        throw e;
+      }
     } catch (e: any) {
       setWatchMsg(e?.message ?? t.unknownError);
     } finally {
@@ -1369,6 +1408,7 @@ export default function HomeScreen() {
             {!watchBusy && (
               <View style={styles.heroButtons}>
                 <Button label={L("Charger vos activités avec votre câble USB", "Load your activities with your USB cable")} onPress={() => autoWatchImport()} grow={false} />
+                <Button label={L("Charger vos activités en Bluetooth (test)", "Load your activities over Bluetooth (test)")} onPress={() => autoBleImport()} grow={false} />
               </View>
             )}
           </Card>
