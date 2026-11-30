@@ -486,8 +486,12 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         val size = bb.short.toInt() and 0xFFFF
         if (size != m.size) { Log.w(TAG, "bad GFDI length $size vs ${m.size}"); return }
         if ((bb.getShort(size - 2).toInt() and 0xFFFF) != crc16(0, m, 0, size - 2)) { Log.w(TAG, "bad GFDI CRC"); return }
-        val type = bb.short.toInt() and 0xFFFF
-        tr(if (type == T_RESPONSE && size >= 9) "<-ack${(m[4].toInt() and 0xFF) or ((m[5].toInt() and 0xFF) shl 8)}/${m[6].toInt() and 0xFF}" else "<-$type")
+        val raw = bb.short.toInt() and 0xFFFF
+        // Recent watches send a "compact" type: bit 15 set, bits 8-14 = counter, low byte = type - 5000.
+        val compact = raw and 0x8000 != 0
+        val type = if (compact) (raw and 0xFF) + 5000 else raw
+        tr((if (type == T_RESPONSE && size >= 9) "<-ack${(m[4].toInt() and 0xFF) or ((m[5].toInt() and 0xFF) shl 8)}/${m[6].toInt() and 0xFF}" else "<-$type") +
+            (if (compact) "#${(raw shr 8) and 0x7F}" else ""))
         val p = ByteBuffer.wrap(m, 4, size - 6).slice().order(ByteOrder.LITTLE_ENDIAN)
         try {
             when (type) {
@@ -551,7 +555,8 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
 
     // ---- file download ---------------------------------------------------------------------------------
     private fun onResponse(p: ByteBuffer) {
-        val orig = p.short.toInt() and 0xFFFF
+        var orig = p.short.toInt() and 0xFFFF
+        if (orig and 0x8000 != 0) orig = (orig and 0xFF) + 5000
         if (orig == T_SUPPORTED_FILE_TYPES) { h.postDelayed({ finishReady() }, 800); return }
         if (orig != T_DOWNLOAD_REQUEST) return
         val status = p.get().toInt()
@@ -572,6 +577,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         val t = transfer
         val flags = p.get(); val crc = p.short.toInt() and 0xFFFF; val offset = p.int
         val data = ByteArray(p.remaining()); p.get(data)
+        tr("@$offset+${data.size}")
         // acknowledge with the chunk's offset (same as Gadgetbridge)
         sendGfdi(gfdi(T_RESPONSE) { putShort(T_FILE_TRANSFER_DATA.toShort()); put(0); put(0); putInt(offset) })
         if (t == null || t.size < 0) return
