@@ -86,7 +86,6 @@ const GARMIN_ONLY = true;
 // RadioButton text).
 const MAP_PROVIDER_OPTIONS: { provider: MapProvider; label: () => string }[] = [
   { provider: 'ign',     label: () => t.mapProviderIgnLabel },
-  { provider: 'osm',     label: () => t.mapProviderOsmLabel },
   { provider: 'cyclosm', label: () => t.mapProviderCyclosmLabel },
 ];
 

@@ -27,7 +27,7 @@ function step<T>(label: string, ms: number, p: Promise<T>): Promise<T> {
 }
 const quiet = (p: Promise<any>) => Promise.race([p.catch(() => {}), new Promise(r => setTimeout(r, 3000))]);   // never wait forever when closing
 
-export interface WatchImportResult { onWatch: number; imported: number; exists: number; deleted: number; failed: number; skipped: number }
+export interface WatchImportResult { onWatch: number; imported: number; exists: number; deleted: number; failed: number; skipped: number; more?: boolean }   // more: older activities remain on the watch
 
 async function importFiles(
   names: string[], copy: (i: number) => Promise<string>, res: WatchImportResult,
@@ -72,6 +72,7 @@ export async function importFromBluetooth(address: string, limit = 10): Promise<
     await step('connexion Bluetooth', 90000, Ble.bleConnect(address));
     const all = await step('liste des activités', 60000, Ble.bleList());
     const files = limit > 0 ? all.slice(0, limit) : all;
+    res.more = limit > 0 && all.length > limit;
     await importFiles(files.map(f => f.name), i => step('téléchargement', 120000, Ble.bleDownload(files[i].index, files[i].name)), res);
     if (all.length === 0) throw new Error(L('Aucune activité trouvée sur la montre.', 'No activity found on the watch.'));
   } catch (e: any) {
@@ -86,7 +87,9 @@ async function importFromMassStorage(limit: number): Promise<WatchImportResult> 
   const res: WatchImportResult = { onWatch: 0, imported: 0, exists: 0, deleted: 0, failed: 0, skipped: 0 };
   try {
     await step('connect (USB)', 180000, Garmin.connect());
-    const files = await step('listFitFiles', 30000, Garmin.listFitFiles(limit));
+    const listed = await step('listFitFiles', 30000, Garmin.listFitFiles(limit + 1));   // one extra: tells whether more remain
+    const files = listed.slice(0, limit);
+    res.more = listed.length > limit;
     await importFiles(files.map(f => f.name), i => step('copyFitToCache', 30000, Garmin.copyFitToCache(files[i].volumeIndex, files[i].name)), res);
     if (files.length === 0) {
       throw new Error(L('Aucun fichier .fit trouvé dans GARMIN/Activity de la montre.', 'No .fit file found in the watch\'s GARMIN/Activity folder.'));
@@ -102,7 +105,9 @@ async function importFromMtp(limit: number): Promise<WatchImportResult> {
   
   for (let attempt = 1; attempt <= 3; attempt++) {
     try {
-      const files = await step('mtpList', 45000, mtpList(limit));
+      const listed = await step('mtpList', 45000, mtpList(limit + 1));   // one extra: tells whether more remain
+      const files = listed.slice(0, limit);
+      res.more = listed.length > limit;
       await importFiles(files.map(f => f.name), i => step('mtpCopy', 30000, mtpCopy(files[i].handle, files[i].name)), res);
       return res;
     } catch (e: any) {

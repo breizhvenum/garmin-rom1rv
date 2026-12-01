@@ -39,7 +39,7 @@ const SEUIL_REUSSITE = 6;
 const MAN_MAX_WIDTH = 95;
 const MAN_EXAM_MIN = 2;
 
-export interface SpeedRange { tStart: number; tEnd: number }
+export interface SpeedRange { tStart: number; tEnd: number; speed?: number }   // speed (kts): given for the windows of the top-5 list
 export interface SpeedStats {
   date: number;            // first point time (ms)
   durationMs: number;
@@ -546,7 +546,7 @@ function getTopNAvgSpeedWindowSingleHeading(points: any[], seconds: number, n: n
   }
   if (picked.length === 0) return { speed: 0, ranges: [] };
   const sum = picked.reduce((s, c) => s + c.speed, 0);
-  return { speed: sum / picked.length, ranges: picked.map(c => ({ tStart: c.tStart, tEnd: c.tEnd })) };
+  return { speed: sum / picked.length, ranges: picked.map(c => ({ tStart: c.tStart, tEnd: c.tEnd, speed: c.speed })) };
 }
 function distancesGeo(points: any[]): number[] {
   const d = [0];

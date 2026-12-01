@@ -503,6 +503,8 @@ export default function HomeScreen() {
   const [watchBusy, setWatchBusy] = useState(false);
   const watchBusyRef = useRef(false);
   const [watchDone, setWatchDone] = useState(false);
+  // After an import of N activities: older ones remain on the watch -> a button loads 10 more (via the same way).
+  const [watchMore, setWatchMore] = useState<null | { way: 'usb' | 'ble'; next: number }>(null);
   // The cable notice is shown the very first time the app is opened only; the cross closes it.
   const [cableNotice, setCableNotice] = useState(false);
   useEffect(() => {
@@ -515,12 +517,12 @@ export default function HomeScreen() {
     if (!watchDone) return;
     const id = setInterval(() => {
       detectAttachedDeviceType().then(type => {
-        if (type === 'none') { setWatchDone(false); setWatchMsg(''); }
+        if (type === 'none') { setWatchDone(false); setWatchMsg(''); setWatchMore(null); }
       }).catch(() => {});
     }, 2000);
     return () => clearInterval(id);
   }, [watchDone]);
-  async function autoWatchImport() {
+  async function autoWatchImport(limit = 10) {
     if (watchBusyRef.current) return;
     watchBusyRef.current = true;
     stopSearchTimers();
@@ -528,8 +530,10 @@ export default function HomeScreen() {
     setWatchDone(false);
     setWatchMsg('');
     setWatchBusy(true);
+    setWatchMore(null);
     try {
-      const r = await importFromWatch(10);
+      const r = await importFromWatch(limit);
+      if (r.more) setWatchMore({ way: 'usb', next: limit + 10 });
       setWatchMsg(L(`${r.onWatch} activité(s) récente(s) sur la montre : ${r.imported} ajoutée(s), ${r.exists} déjà présente(s)`, `${r.onWatch} recent activity(ies) on the watch: ${r.imported} added, ${r.exists} already present`) +
         (r.skipped ? L(`, ${r.skipped} déjà lue(s)`, `, ${r.skipped} already read`) : '') + (r.deleted ? L(`, ${r.deleted} supprimée(s) avant`, `, ${r.deleted} deleted before`) : '') + (r.failed ? L(`, ${r.failed} illisible(s)`, `, ${r.failed} unreadable`) : '') + '.');
       setWatchDone(true);
@@ -542,7 +546,7 @@ export default function HomeScreen() {
   }
 
   // Same import without the cable: Bluetooth LE, read-only. The watch chosen once is remembered.
-  async function autoBleImport() {
+  async function autoBleImport(limit = 10) {
     if (watchBusyRef.current) return;
     watchBusyRef.current = true;
     stopSearchTimers();
@@ -550,11 +554,12 @@ export default function HomeScreen() {
     setWatchDone(false);
     setWatchMsg('');
     setWatchBusy(true);
+    setWatchMore(null);
     try {
       let w: BleWatch | null = await getSavedBleWatch();
       if (!w) {
         const found = await findBleWatches();
-        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée. Sur la montre : Paramètres → Téléphone → Appairer le téléphone (ou coupe puis rallume son Bluetooth), ferme Garmin Connect, puis réessaie.', 'No Garmin watch found. On the watch: Settings → Phone → Pair Phone (or turn its Bluetooth off and on), close Garmin Connect, then try again.'));
+        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée. Sur la montre : Paramètres → Téléphone → Appairer le téléphone (ou coupe puis rallume son Bluetooth), ferme Garmin Connect, puis réessaie. Après plusieurs essais, essayez de connecter votre montre par câble.', 'No Garmin watch found. On the watch: Settings → Phone → Pair Phone (or turn its Bluetooth off and on), close Garmin Connect, then try again. After several attempts, try connecting your watch with the cable.'));
         if (found.length === 1) w = found[0];
         else w = await new Promise<BleWatch | null>(resolve => {
           Alert.alert(L('Quelle montre ?', 'Which watch?'), '', [
@@ -564,13 +569,15 @@ export default function HomeScreen() {
         if (!w) throw new Error(L('Aucune montre choisie.', 'No watch chosen.'));
       }
       try {
-        const r = await importFromBluetooth(w.address, 10);
+        const r = await importFromBluetooth(w.address, limit);
         await saveBleWatch(w);
+        if (r.more) setWatchMore({ way: 'ble', next: limit + 10 });
         setWatchMsg(L(`${r.onWatch} activité(s) récente(s) sur la montre : ${r.imported} ajoutée(s), ${r.exists} déjà présente(s)`, `${r.onWatch} recent activity(ies) on the watch: ${r.imported} added, ${r.exists} already present`) +
           (r.skipped ? L(`, ${r.skipped} déjà lue(s)`, `, ${r.skipped} already read`) : '') + (r.failed ? L(`, ${r.failed} illisible(s)`, `, ${r.failed} unreadable`) : '') + '.');
       } catch (e) {
         await saveBleWatch(null);   // search again next time: the address may be wrong
-        throw e;
+        const hint = L("Après plusieurs essais, essayez de connecter votre montre par câble.", "After several attempts, try connecting your watch with the cable.");
+        throw new Error(`${e?.message ?? e}\n\n${hint}`);
       }
     } catch (e: any) {
       setWatchMsg(e?.message ?? t.unknownError);
@@ -1409,6 +1416,10 @@ export default function HomeScreen() {
               <View style={styles.heroButtons}>
                 <Button label={L("Charger vos activités avec votre câble USB", "Load your activities with your USB cable")} onPress={() => autoWatchImport()} grow={false} />
                 <Button label={L("Charger vos activités en Bluetooth (test)", "Load your activities over Bluetooth (test)")} onPress={() => autoBleImport()} grow={false} />
+                {watchMore && (
+                  <Button label={L("Charger plus de traces (10 de plus)", "Load more tracks (10 more)")}
+                    onPress={() => (watchMore.way === 'ble' ? autoBleImport(watchMore.next) : autoWatchImport(watchMore.next))} grow={false} />
+                )}
               </View>
             )}
           </Card>

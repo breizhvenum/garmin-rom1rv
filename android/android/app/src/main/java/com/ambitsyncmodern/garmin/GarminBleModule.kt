@@ -132,6 +132,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
     private var transferIsDirectory = false
     private var transferName = ""
     private var lastDirSummary = ""
+    private var faStatus = ""   // what the recent-watch (FileAccess) listing did, shown in the empty-list error
 
     // ---- FileAccess (recent watches: list + pull through protobuf and a Multi-Link pipe) ------------
     private enum class Fo { NONE, LIST, PULL, REG, PIPE }
@@ -662,7 +663,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
             if (transferIsDirectory) {
                 val arr = parseDirectory(t.buf)
                 tr("dir:" + lastDirSummary)
-                if (arr.size() == 0) p.reject("EMPTY", "Aucune activit\u00e9 dans le r\u00e9pertoire de la montre (" + lastDirSummary + ")")
+                if (arr.size() == 0) p.reject("EMPTY", withTrace("Aucune activit\u00e9 dans le r\u00e9pertoire de la montre (" + lastDirSummary + (if (faStatus.isNotEmpty()) "; $faStatus" else "") + ")"))
                 else p.resolve(arr)
             }
             else {
@@ -736,11 +737,11 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         if (!ready) { promise.reject("NOT_CONNECTED", "Montre non connect\u00e9e en Bluetooth"); return }
         if (opPromise != null) { promise.reject("BUSY", "Un transfert est d\u00e9j\u00e0 en cours"); return }
         opPromise = promise; transferIsDirectory = true; transferName = ""
-        foItems.clear(); foNames.clear(); foSession = null; foMode = false; foPages = 0; foBuf = null
+        foItems.clear(); foNames.clear(); foSession = null; foMode = false; foPages = 0; foBuf = null; faStatus = ""
         fo = Fo.LIST
         foReq = takeId(); sendProtobuf(foReq, GarminFileAccessProto.listRequest(null))
         armIdle(8000) {                       // no answer: an older watch, use the classic directory
-            tr("fa-timeout"); fo = Fo.NONE; foBuf = null; sendLegacyDownload(0)
+            tr("fa-timeout"); faStatus = "FileAccess : pas de r\u00e9ponse (8 s)"; fo = Fo.NONE; foBuf = null; sendLegacyDownload(0)
         }
     }
 
@@ -793,7 +794,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         idleTimeout?.let { h.removeCallbacks(it) }; idleTimeout = null
         fo = Fo.NONE
         val p = opPromise ?: return
-        if (foItems.isEmpty()) { tr("fa-empty"); sendLegacyDownload(0); return }   // nothing there: try the classic directory
+        if (foItems.isEmpty()) { tr("fa-empty"); faStatus = "FileAccess : liste vide"; sendLegacyDownload(0); return }   // nothing there: try the classic directory
         foMode = true
         opPromise = null
         val counts = java.util.TreeMap<String, Int>()
