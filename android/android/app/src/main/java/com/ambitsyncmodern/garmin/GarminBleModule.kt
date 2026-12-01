@@ -79,7 +79,7 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
         private val V0_SEND: UUID = UUID.fromString("DF334C80-E6A7-D082-274D-78FC66F85E16")
         private val V0_RECV: UUID = UUID.fromString("4ACBCD28-7425-868E-F447-915C8F00D0CB")
         private val NAME_RE = Regex(
-            "garmin|forerunner|fenix|fénix|vivo|venu|instinct|epix|enduro|tactix|quatix|descent|approach|marq|edge|lily|\\bfr ?\\d{2,3}\\b",
+            "garmin|forerunner|fenix|fénix|v[ií]vo|venu|instinct|epix|enduro|tactix|quatix|descent|approach|marq|edge|lily|\\bfr ?\\d{2,3}\\b",
             RegexOption.IGNORE_CASE)
 
         // GFDI message types
@@ -208,7 +208,9 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
             override fun onScanResult(type: Int, r: ScanResult) {
                 val n = r.scanRecord?.deviceName ?: safeName(r.device) ?: ""
                 val uuids = r.scanRecord?.serviceUuids?.map { it.uuid.toString().uppercase() } ?: emptyList()
-                val g = NAME_RE.containsMatchIn(n) || uuids.any { it.startsWith("6A4E") }
+                // Garmin: known model name, Garmin GATT service, or Garmin's Bluetooth company id (0x0087)
+                val g = NAME_RE.containsMatchIn(n) || uuids.any { it.startsWith("6A4E") } ||
+                    (r.scanRecord?.getManufacturerSpecificData(0x0087) != null)
                 if (!g) return
                 val old = found[r.device.address]
                 found[r.device.address] = Triple(if (n.isNotEmpty()) n else (old?.first ?: ""), old?.second ?: false, true)

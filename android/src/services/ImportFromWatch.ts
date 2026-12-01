@@ -59,8 +59,7 @@ export async function saveBleWatch(w: BleWatch | null): Promise<void> {
 /** Garmin watches the phone can see right now (paired ones first). */
 export async function findBleWatches(): Promise<BleWatch[]> {
   const list = await step('scanBluetooth', 20000, Ble.bleScan(8000));
-  const g = list.filter(c => c.garmin);
-  const pool = g.length ? g : list.filter(c => c.bonded);
+  const pool = list.filter(c => c.garmin);   // Garmin watches only: never speakers, cars...
   pool.sort((a, b) => Number(b.bonded) - Number(a.bonded));
   return pool.map(c => ({ address: c.address, name: c.name || c.address }));
 }

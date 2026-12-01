@@ -554,7 +554,7 @@ export default function HomeScreen() {
       let w: BleWatch | null = await getSavedBleWatch();
       if (!w) {
         const found = await findBleWatches();
-        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée en Bluetooth. Allume le Bluetooth, approche la montre et associe-la au téléphone, puis réessaie.', 'No Garmin watch found over Bluetooth. Turn Bluetooth on, bring the watch close and pair it with the phone, then try again.'));
+        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée. Sur la montre : Paramètres → Téléphone → Appairer le téléphone (ou coupe puis rallume son Bluetooth), ferme Garmin Connect, puis réessaie.', 'No Garmin watch found. On the watch: Settings → Phone → Pair Phone (or turn its Bluetooth off and on), close Garmin Connect, then try again.'));
         if (found.length === 1) w = found[0];
         else w = await new Promise<BleWatch | null>(resolve => {
           Alert.alert(L('Quelle montre ?', 'Which watch?'), '', [
@@ -1342,7 +1342,7 @@ export default function HomeScreen() {
         }}>
           <Icon name="warning" size={16} color={theme.warning} />
           <Text style={{ flex: 1, fontSize: 13, color: theme.text }}>
-            {L('Pour ne pas interférer avec les applis officielles Garmin, la connexion ne se fait qu\'au moyen du câble de la montre.', 'To avoid interfering with the official Garmin apps, the watch is only connected through its cable.')}
+            {L('Connexion par le câble de la montre ou par Bluetooth : compatible Forerunner 255, en test sur les autres montres. En cas d\'échec, utilisez le câble. Lecture seule : rien n\'est écrit sur la montre.', 'Connect with the watch cable or over Bluetooth: compatible with the Forerunner 255, being tested on other watches. If it fails, use the cable. Read-only: nothing is written to the watch.')}
           </Text>
           <TouchableOpacity onPress={() => setCableNotice(false)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} accessibilityLabel="Fermer">
             <Text style={{ fontSize: 18, lineHeight: 20, color: theme.mutedText }}>✕</Text>
