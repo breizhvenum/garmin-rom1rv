@@ -272,18 +272,9 @@ export default function SpeedStatsPanel({ smlPath, onFailed, title, onShowRange 
           <Tile label={L("Distance totale", "Total distance")} value={(stats.distanceM / 1000).toFixed(2)} unit="km" />
           <Tile label="Vmax" value={kts(stats.vmax)} rk="vmax" unit="kts" big />
           <Tile label="V10s" value={kts(stats.v10s)} rk="v10s" unit="kts" big />
-          <Tile label={L("Top 5 × 10s (moy.)", "Top 5 × 10s (avg)")} value={kts(stats.top5x10s)} unit="kts" big rk="top5x10s" />
-          <Tile label="V100m" value={kts(stats.v100m)} rk="v100m" unit="kts" />
-          <Tile label="V500m" value={kts(stats.v500m)} rk="v500m" unit="kts" />
-          <Tile label="V1000m" value={kts(stats.v1000m)} rk="v1000m" unit="kts" />
-          <Tile label={L("V1852m (1 mille)", "V1852m (1 nautical mile)")} value={kts(stats.v1852m)} unit="kts" rk="v1852m" />
-          <Tile label="V10km" value={kts(stats.v10000m)} rk="v10000m" unit="kts" />
-          <Tile label="Alpha 500" value={kts(stats.a500)} rk="a500" unit="kts" big />
-          {stats.hrAvg ? <Tile label={L("♥ FC moyenne", "♥ Avg HR")} value={String(stats.hrAvg)} unit="bpm" /> : null}
-          {stats.hrMax ? <Tile label={L("♥ FC max", "♥ Max HR")} value={String(stats.hrMax)} unit="bpm" /> : null}
-        </View>
-        {shown === 'top5x10s' && stats.ranges.top5x10s && stats.ranges.top5x10s.length > 0 ? (
-          <View style={{ marginTop: 8 }}>
+          <Tile label={L("Top 5 × 10s", "Top 5 × 10s")} value={kts(stats.top5x10s)} unit="kts" big rk="top5x10s" />
+          {shown === 'top5x10s' && stats.ranges.top5x10s && stats.ranges.top5x10s.length > 0 ? (
+          <View style={{ width: '100%', paddingHorizontal: 4, paddingTop: 4, paddingBottom: 4 }}>
             <Text style={[s.label, { marginBottom: 4 }]}>{L('Détail des 5 × 10 s (touche une ligne pour la voir seule)', 'The 5 × 10 s in detail (tap a row to see it alone)')}</Text>
             {stats.ranges.top5x10s.map((r, idx) => {
               const d0 = new Date(r.tStart), p2 = (n: number) => String(n).padStart(2, '0');
@@ -301,6 +292,15 @@ export default function SpeedStatsPanel({ smlPath, onFailed, title, onShowRange 
             })}
           </View>
         ) : null}
+          <Tile label="V100m" value={kts(stats.v100m)} rk="v100m" unit="kts" />
+          <Tile label="V500m" value={kts(stats.v500m)} rk="v500m" unit="kts" />
+          <Tile label="V1000m" value={kts(stats.v1000m)} rk="v1000m" unit="kts" />
+          <Tile label={L("V1852m (1 mille)", "V1852m (1 nautical mile)")} value={kts(stats.v1852m)} unit="kts" rk="v1852m" />
+          <Tile label="V10km" value={kts(stats.v10000m)} rk="v10000m" unit="kts" />
+          <Tile label="Alpha 500" value={kts(stats.a500)} rk="a500" unit="kts" big />
+          {stats.hrAvg ? <Tile label={L("♥ FC moyenne", "♥ Avg HR")} value={String(stats.hrAvg)} unit="bpm" /> : null}
+          {stats.hrMax ? <Tile label={L("♥ FC max", "♥ Max HR")} value={String(stats.hrMax)} unit="bpm" /> : null}
+        </View>
         {onShowRange ? <Text style={s.note}>{L('⌖ Touche une vitesse pour voir où elle a été réalisée sur la carte.', '⌖ Tap a speed to see where it was made on the map.')}</Text> : null}
         <Text style={s.note}>{L('Vent : ', 'Wind: ')}{stats.windSource || '--'}{meteo ? ` · ${meteo}` : ''}{!vmaxOn ? L(' · Vmax non filtrée', ' · Vmax not filtered') : (vmaxKts !== VMAX_DEFAULT ? L(` · plafond ${vmaxKts.toFixed(1)} kts`, ` · ceiling ${vmaxKts.toFixed(1)} kts`) : '')}</Text>
         {FilterBox}
