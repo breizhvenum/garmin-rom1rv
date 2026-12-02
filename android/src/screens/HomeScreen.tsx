@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   View, Text, TouchableOpacity, StyleSheet,
-  Alert, ActivityIndicator, useWindowDimensions, ScrollView, Linking, Platform, Image,
+  Alert, ActivityIndicator, useWindowDimensions, ScrollView, Linking, Platform, Image, Modal,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
@@ -46,7 +46,7 @@ import { getKnownMagene, setKnownMagene, getProfileSyncMode, setProfileSyncMode,
 import { diffProfile, fmtProfile, PROFILE_LABELS } from '../services/MageneProfileSync';
 import { getAthleteThresholds } from '../services/ApiIntervalsIcu';
 import { syncGarminActivities, GarminActivitySyncState } from '../services/GarminActivityService';
-import { importFromWatch, importFromBluetooth, findBleWatches, getSavedBleWatch, saveBleWatch, BleWatch } from '../services/ImportFromWatch';
+import { importFromWatch, importFromBluetooth, findBleWatches, getLastBleDevices, getSavedBleWatch, saveBleWatch, BleWatch } from '../services/ImportFromWatch';
 import { kailashDeviceProvider } from '../services/devices/KailashDeviceProvider';
 import { ambitBleDeviceProvider } from '../services/devices/AmbitBleDeviceProvider';
 import { decodeDeviceHistory, KailashHistory } from '../services/KailashHistoryReader';
@@ -504,6 +504,9 @@ export default function HomeScreen() {
   const watchBusyRef = useRef(false);
   const [watchDone, setWatchDone] = useState(false);
   // After an import of N activities: older ones remain on the watch -> a button loads 10 more (via the same way).
+  // Watch picker (Bluetooth): shown when no Garmin watch is recognised, or several are. Lists every named device seen.
+  const [bleChoice, setBleChoice] = useState<null | { msg: string; items: BleWatch[]; resolve: (w: BleWatch | null) => void }>(null);
+  const closeBleChoice = (w: BleWatch | null) => { const c = bleChoice; setBleChoice(null); if (c) c.resolve(w); };
   const [watchMore, setWatchMore] = useState<null | { way: 'usb' | 'ble'; next: number }>(null);
   // The cable notice is shown the very first time the app is opened only; the cross closes it.
   const [cableNotice, setCableNotice] = useState(false);
@@ -559,13 +562,14 @@ export default function HomeScreen() {
       let w: BleWatch | null = await getSavedBleWatch();
       if (!w) {
         const found = await findBleWatches();
-        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée. Sur la montre : Paramètres → Téléphone → Appairer le téléphone (ou coupe puis rallume son Bluetooth), ferme Garmin Connect, puis réessaie. Après plusieurs essais, essayez de connecter votre montre par câble.', 'No Garmin watch found. On the watch: Settings → Phone → Pair Phone (or turn its Bluetooth off and on), close Garmin Connect, then try again. After several attempts, try connecting your watch with the cable.'));
+        const none = L('Aucune montre Garmin reconnue. Sur la montre : Paramètres → Téléphone → Appairer le téléphone (ou coupe puis rallume son Bluetooth), ferme Garmin Connect, puis réessaie. Si ta montre figure dans la liste ci-dessous, touche-la. Après plusieurs essais, essayez de connecter votre montre par câble.', 'No Garmin watch recognised. On the watch: Settings → Phone → Pair Phone (or turn its Bluetooth off and on), close Garmin Connect, then try again. If your watch is in the list below, tap it. After several attempts, try connecting your watch with the cable.');
         if (found.length === 1) w = found[0];
-        else w = await new Promise<BleWatch | null>(resolve => {
-          Alert.alert(L('Quelle montre ?', 'Which watch?'), '', [
-            ...found.slice(0, 3).map(f => ({ text: f.name, onPress: () => resolve(f) })),
-          ], { cancelable: true, onDismiss: () => resolve(null) });
-        });
+        else {
+          const items = found.length > 1 ? found : getLastBleDevices();
+          w = await new Promise<BleWatch | null>(resolve =>
+            setBleChoice({ msg: found.length > 1 ? L('Quelle montre ?', 'Which watch?') : none, items, resolve }));
+          if (!w && found.length === 0) throw new Error(none);
+        }
         if (!w) throw new Error(L('Aucune montre choisie.', 'No watch chosen.'));
       }
       try {
@@ -1432,6 +1436,27 @@ export default function HomeScreen() {
                     <Icon name="info" size={22} color={theme.primary} />
                   </TouchableOpacity>
                 </View>
+                <Modal visible={!!bleChoice} transparent animationType="fade" onRequestClose={() => closeBleChoice(null)}>
+                  <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', padding: 20 }}>
+                    <View style={{ backgroundColor: theme.card, borderRadius: 16, padding: 18, maxHeight: '85%' }}>
+                      <ScrollView>
+                        <Text style={{ color: theme.text, fontSize: 15, lineHeight: 21 }}>{bleChoice?.msg}</Text>
+                        {bleChoice && bleChoice.items.length > 0 && (
+                          <Text style={{ color: theme.mutedText, fontSize: 12, marginTop: 14, marginBottom: 4 }}>{L('Appareils Bluetooth détectés', 'Bluetooth devices found')}</Text>
+                        )}
+                        {bleChoice?.items.map(d => (
+                          <TouchableOpacity key={d.address} activeOpacity={0.7} onPress={() => closeBleChoice(d)}
+                            style={{ paddingVertical: 12, paddingHorizontal: 12, marginTop: 6, borderRadius: 10, borderWidth: 1, borderColor: theme.primary }}>
+                            <Text style={{ color: theme.text, fontSize: 16, fontWeight: '600' }}>{d.name}</Text>
+                          </TouchableOpacity>
+                        ))}
+                      </ScrollView>
+                      <TouchableOpacity activeOpacity={0.7} onPress={() => closeBleChoice(null)} style={{ alignSelf: 'flex-end', paddingVertical: 10, paddingHorizontal: 8, marginTop: 8 }}>
+                        <Text style={{ color: theme.primary, fontSize: 15, fontWeight: '700' }}>{L('Annuler', 'Cancel')}</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </Modal>
                 {watchMore && (
                   <Button label={L("Charger plus de traces (10 de plus)", "Load more tracks (10 more)")}
                     onPress={() => (watchMore.way === 'ble' ? autoBleImport(watchMore.next) : autoWatchImport(watchMore.next))} grow={false} />

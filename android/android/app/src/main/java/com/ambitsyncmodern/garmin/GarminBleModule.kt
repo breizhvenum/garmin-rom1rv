@@ -212,9 +212,9 @@ class GarminBleModule(private val reactContext: ReactApplicationContext) :
                 // Garmin: known model name, Garmin GATT service, or Garmin's Bluetooth company id (0x0087)
                 val g = NAME_RE.containsMatchIn(n) || uuids.any { it.startsWith("6A4E") } ||
                     (r.scanRecord?.getManufacturerSpecificData(0x0087) != null)
-                if (!g) return
                 val old = found[r.device.address]
-                found[r.device.address] = Triple(if (n.isNotEmpty()) n else (old?.first ?: ""), old?.second ?: false, true)
+                if (!g && n.isEmpty() && old == null) return   // anonymous non-Garmin device: not worth listing
+                found[r.device.address] = Triple(if (n.isNotEmpty()) n else (old?.first ?: ""), old?.second ?: false, g || (old?.third ?: false))
             }
             override fun onScanFailed(errorCode: Int) { Log.w(TAG, "scan failed $errorCode") }
         }

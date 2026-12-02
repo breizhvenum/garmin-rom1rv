@@ -57,8 +57,16 @@ export async function saveBleWatch(w: BleWatch | null): Promise<void> {
   try { const st = store(); if (!st) return; if (w) await st.setItem(BLE_DEVICE_KEY, JSON.stringify(w)); else await st.removeItem(BLE_DEVICE_KEY); } catch (e) { /* not kept: the watch is searched again next time */ }
 }
 /** Garmin watches the phone can see right now (paired ones first). */
+let lastBleScan: Ble.BleCandidate[] = [];
+/** Every named Bluetooth device seen by the last scan (Garmin first, then paired ones): lets the user pick the watch by hand. */
+export function getLastBleDevices(): BleWatch[] {
+  return [...lastBleScan].sort((a, b) => (Number(b.garmin) - Number(a.garmin)) || (Number(b.bonded) - Number(a.bonded)) || a.name.localeCompare(b.name))
+    .filter(c => c.name).map(c => ({ address: c.address, name: c.name }));
+}
+
 export async function findBleWatches(): Promise<BleWatch[]> {
   const list = await step('scanBluetooth', 20000, Ble.bleScan(8000));
+  lastBleScan = list;
   const pool = list.filter(c => c.garmin);   // Garmin watches only: never speakers, cars...
   pool.sort((a, b) => Number(b.bonded) - Number(a.bonded));
   return pool.map(c => ({ address: c.address, name: c.name || c.address }));
