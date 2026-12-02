@@ -46,7 +46,7 @@ import { getKnownMagene, setKnownMagene, getProfileSyncMode, setProfileSyncMode,
 import { diffProfile, fmtProfile, PROFILE_LABELS } from '../services/MageneProfileSync';
 import { getAthleteThresholds } from '../services/ApiIntervalsIcu';
 import { syncGarminActivities, GarminActivitySyncState } from '../services/GarminActivityService';
-import { importFromWatch } from '../services/ImportFromWatch';
+import { importFromWatch, importFromBluetooth, findBleWatches, getSavedBleWatch, saveBleWatch, BleWatch } from '../services/ImportFromWatch';
 import { kailashDeviceProvider } from '../services/devices/KailashDeviceProvider';
 import { ambitBleDeviceProvider } from '../services/devices/AmbitBleDeviceProvider';
 import { decodeDeviceHistory, KailashHistory } from '../services/KailashHistoryReader';
@@ -503,6 +503,8 @@ export default function HomeScreen() {
   const [watchBusy, setWatchBusy] = useState(false);
   const watchBusyRef = useRef(false);
   const [watchDone, setWatchDone] = useState(false);
+  // After an import of N activities: older ones remain on the watch -> a button loads 10 more (via the same way).
+  const [watchMore, setWatchMore] = useState<null | { way: 'usb' | 'ble'; next: number }>(null);
   // The cable notice is shown the very first time the app is opened only; the cross closes it.
   const [cableNotice, setCableNotice] = useState(false);
   useEffect(() => {
@@ -515,12 +517,12 @@ export default function HomeScreen() {
     if (!watchDone) return;
     const id = setInterval(() => {
       detectAttachedDeviceType().then(type => {
-        if (type === 'none') { setWatchDone(false); setWatchMsg(''); }
+        if (type === 'none') { setWatchDone(false); setWatchMsg(''); setWatchMore(null); }
       }).catch(() => {});
     }, 2000);
     return () => clearInterval(id);
   }, [watchDone]);
-  async function autoWatchImport() {
+  async function autoWatchImport(limit = 10) {
     if (watchBusyRef.current) return;
     watchBusyRef.current = true;
     stopSearchTimers();
@@ -528,11 +530,55 @@ export default function HomeScreen() {
     setWatchDone(false);
     setWatchMsg('');
     setWatchBusy(true);
+    setWatchMore(null);
     try {
-      const r = await importFromWatch(10);
+      const r = await importFromWatch(limit);
+      if (r.more) setWatchMore({ way: 'usb', next: limit + 10 });
       setWatchMsg(L(`${r.onWatch} activité(s) récente(s) sur la montre : ${r.imported} ajoutée(s), ${r.exists} déjà présente(s)`, `${r.onWatch} recent activity(ies) on the watch: ${r.imported} added, ${r.exists} already present`) +
         (r.skipped ? L(`, ${r.skipped} déjà lue(s)`, `, ${r.skipped} already read`) : '') + (r.deleted ? L(`, ${r.deleted} supprimée(s) avant`, `, ${r.deleted} deleted before`) : '') + (r.failed ? L(`, ${r.failed} illisible(s)`, `, ${r.failed} unreadable`) : '') + '.');
       setWatchDone(true);
+    } catch (e: any) {
+      setWatchMsg(e?.message ?? t.unknownError);
+    } finally {
+      watchBusyRef.current = false;
+      setWatchBusy(false);
+    }
+  }
+
+  // Same import without the cable: Bluetooth LE, read-only. The watch chosen once is remembered.
+  async function autoBleImport(limit = 10) {
+    if (watchBusyRef.current) return;
+    watchBusyRef.current = true;
+    stopSearchTimers();
+    setDeviceType('garmin');
+    setWatchDone(false);
+    setWatchMsg('');
+    setWatchBusy(true);
+    setWatchMore(null);
+    try {
+      let w: BleWatch | null = await getSavedBleWatch();
+      if (!w) {
+        const found = await findBleWatches();
+        if (found.length === 0) throw new Error(L('Aucune montre Garmin trouvée. Sur la montre : Paramètres → Téléphone → Appairer le téléphone (ou coupe puis rallume son Bluetooth), ferme Garmin Connect, puis réessaie. Après plusieurs essais, essayez de connecter votre montre par câble.', 'No Garmin watch found. On the watch: Settings → Phone → Pair Phone (or turn its Bluetooth off and on), close Garmin Connect, then try again. After several attempts, try connecting your watch with the cable.'));
+        if (found.length === 1) w = found[0];
+        else w = await new Promise<BleWatch | null>(resolve => {
+          Alert.alert(L('Quelle montre ?', 'Which watch?'), '', [
+            ...found.slice(0, 3).map(f => ({ text: f.name, onPress: () => resolve(f) })),
+          ], { cancelable: true, onDismiss: () => resolve(null) });
+        });
+        if (!w) throw new Error(L('Aucune montre choisie.', 'No watch chosen.'));
+      }
+      try {
+        const r = await importFromBluetooth(w.address, limit);
+        await saveBleWatch(w);
+        if (r.more) setWatchMore({ way: 'ble', next: limit + 10 });
+        setWatchMsg(L(`${r.onWatch} activité(s) récente(s) sur la montre : ${r.imported} ajoutée(s), ${r.exists} déjà présente(s)`, `${r.onWatch} recent activity(ies) on the watch: ${r.imported} added, ${r.exists} already present`) +
+          (r.skipped ? L(`, ${r.skipped} déjà lue(s)`, `, ${r.skipped} already read`) : '') + (r.failed ? L(`, ${r.failed} illisible(s)`, `, ${r.failed} unreadable`) : '') + '.');
+      } catch (e) {
+        await saveBleWatch(null);   // search again next time: the address may be wrong
+        const hint = L("Après plusieurs essais, essayez de connecter votre montre par câble.", "After several attempts, try connecting your watch with the cable.");
+        throw new Error(`${e?.message ?? e}\n\n${hint}`);
+      }
     } catch (e: any) {
       setWatchMsg(e?.message ?? t.unknownError);
     } finally {
@@ -1146,8 +1192,8 @@ export default function HomeScreen() {
     { id: 'activities', label: t.viewActivities, icon: 'list', onPress: () => navigation.navigate('LogList'), group: 'training' },
     // Totals + Calendar (2026-08-29, desktop parity): activity-analytics views, always reachable
     // (read the local activity DB, no watch needed) - like the desktop nav.
-    { id: 'totals', label: 'Totaux', icon: 'chart', onPress: () => navigation.navigate('Totals') },
-    { id: 'calendar', label: 'Calendrier', icon: 'calendar', onPress: () => navigation.navigate('Calendar') },
+    { id: 'totals', label: L('Totaux', 'Totals'), icon: 'chart', onPress: () => navigation.navigate('Totals') },
+    { id: 'calendar', label: L('Calendrier', 'Calendar'), icon: 'calendar', onPress: () => navigation.navigate('Calendar') },
     // (The separate "Route" planner item is gone: Routes opens the one Routes screen, whose
     // "Open planner" leads to it - desktop parity, André 2026-09-29.)
     // Offline maps lives in Settings > Maps (desktop parity — moved out of the main menu,
@@ -1194,7 +1240,7 @@ export default function HomeScreen() {
     // Shown when either switch is on (Intervals = the builder, App Zone = the catalog), like the
     // desktop's NavRail (2026-10-22).
     ...(false && (expFeatures.intervals || expFeatures.appZone) && connected && deviceType === 'ambit' && !isKailash(ambitInfo) && !isTraverse(ambitInfo) && !isAmbit12(ambitInfo)
-      ? [{ id: 'apps', label: 'Applis', icon: 'apps' as const, onPress: () => navigation.navigate('Apps') }]
+      ? [{ id: 'apps', label: L('Applis', 'Apps'), icon: 'apps' as const, onPress: () => navigation.navigate('Apps') }]
       : []),
     ...(false && expFeatures.smartSensor
       ? [{ id: 'smartSensor', label: t.experimentalSmartSensor, icon: 'link' as const, onPress: () => navigation.navigate('SmartSensor'), group: 'adv' as const }]
@@ -1232,14 +1278,14 @@ export default function HomeScreen() {
     // (the 10-tap easter egg was retired 2026-08-29, matching the desktop). `emberUnlocked` is
     // that persisted opt-in flag - the storage key is unchanged, so an already-on install keeps it.
     ...(racePlanOn
-      ? [{ id: 'racePlan', label: 'Plan de course', icon: 'route' as const, onPress: () => navigation.navigate('RacePlan'), group: 'training' as const }]
+      ? [{ id: 'racePlan', label: L('Plan de course', 'Race plan'), icon: 'route' as const, onPress: () => navigation.navigate('RacePlan'), group: 'training' as const }]
       : []),
     ...(emberUnlocked
       ? [{ id: 'ember', label: 'Ember', icon: 'ember' as const, onPress: () => navigation.navigate('Ember'), group: 'training' as const }]
       : []),
     // Garmin rom1rv: Santé retiré du menu
     // { id: 'health', label: L('Santé', 'Health'), icon: 'health' as const, onPress: () => navigation.navigate('Health'), group: 'training' as const },
-    { id: 'weight', label: 'Poids', icon: 'weight' as const, onPress: () => navigation.navigate('Weight'), group: 'training' as const },
+    { id: 'weight', label: L('Poids', 'Weight'), icon: 'weight' as const, onPress: () => navigation.navigate('Weight'), group: 'training' as const },
     { id: 'settings', label: t.settingsTitle, icon: 'settings', onPress: () => navigation.navigate('Settings') },
   ];
   // Same order as the desktop rail (NavRail.qml is the baseline - André, 2026-09-29: "the rest should
@@ -1303,7 +1349,7 @@ export default function HomeScreen() {
         }}>
           <Icon name="warning" size={16} color={theme.warning} />
           <Text style={{ flex: 1, fontSize: 13, color: theme.text }}>
-            {L('Pour ne pas interférer avec les applis officielles Garmin, la connexion ne se fait qu\'au moyen du câble de la montre.', 'To avoid interfering with the official Garmin apps, the watch is only connected through its cable.')}
+            {L('Connexion par le câble de la montre ou par Bluetooth : compatible Forerunner 255, en test sur les autres montres. En cas d\'échec, utilisez le câble. Lecture seule : rien n\'est écrit sur la montre.', 'Connect with the watch cable or over Bluetooth: compatible with the Forerunner 255, being tested on other watches. If it fails, use the cable. Read-only: nothing is written to the watch.')}
           </Text>
           <TouchableOpacity onPress={() => setCableNotice(false)} hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }} accessibilityLabel="Fermer">
             <Text style={{ fontSize: 18, lineHeight: 20, color: theme.mutedText }}>✕</Text>
@@ -1369,6 +1415,27 @@ export default function HomeScreen() {
             {!watchBusy && (
               <View style={styles.heroButtons}>
                 <Button label={L("Charger vos activités avec votre câble USB", "Load your activities with your USB cable")} onPress={() => autoWatchImport()} grow={false} />
+                <View style={{ flexDirection: 'row', alignItems: 'center', width: '100%', gap: 6 }}>
+                  <View style={{ flex: 1 }}>
+                    <Button label={L("Charger vos activités en Bluetooth", "Load your activities over Bluetooth")} onPress={() => autoBleImport()} grow={false} />
+                  </View>
+                  <TouchableOpacity
+                    accessibilityLabel={L("Informations sur le Bluetooth", "Bluetooth information")}
+                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                    onPress={() => Alert.alert(
+                      L("Bluetooth", "Bluetooth"),
+                      L(
+                        "• Fermez les applis Garmin si ouvertes\n• Débranchez le Bluetooth, puis rebranchez-le\n• Dans le menu de la montre (appui long sur le bouton en haut à gauche) : activez la synchronisation\n• Chargez les activités en Bluetooth\n• Si nouvel échec, refaites la manipulation",
+                        "• Close the Garmin apps if they are open\n• Turn Bluetooth off, then on again\n• In the watch menu (long press the top-left button): turn on synchronization\n• Load your activities over Bluetooth\n• If it fails again, repeat the steps",
+                      ),
+                    )}>
+                    <Icon name="info" size={22} color={theme.primary} />
+                  </TouchableOpacity>
+                </View>
+                {watchMore && (
+                  <Button label={L("Charger plus de traces (10 de plus)", "Load more tracks (10 more)")}
+                    onPress={() => (watchMore.way === 'ble' ? autoBleImport(watchMore.next) : autoWatchImport(watchMore.next))} grow={false} />
+                )}
               </View>
             )}
           </Card>

@@ -79,7 +79,7 @@ android {
 
     namespace "com.ambitsyncmodern"
     defaultConfig {
-        applicationId "com.garminrom1rv"
+        applicationId "com.garminrom1rv.bt"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 245

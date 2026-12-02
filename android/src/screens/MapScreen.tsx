@@ -290,6 +290,36 @@ function buildLeafletHtml(provider: MapProvider, trackColor: string): string {
       if (ovl.hl) { map.removeLayer(ovl.hl); ovl.hl = null; }
       if (coords && coords.length > 1) { ovl.hl = L.polyline(coords, { color: '#1a1d22', opacity: 0.3, weight: 8, interactive: false }).addTo(map); ovl.hl.bringToBack(); }
     },
+    // Best-speed stretch (V100m...): bright line(s) + a dot on a single point, then the view fits them.
+    // parts = [ [[lat,lon],...], ... ]; null clears.
+    setBest: function(parts, labels) {
+      if (!map._loaded) return;
+      if (ovl.best) { map.removeLayer(ovl.best); ovl.best = null; }
+      if (!parts || !parts.length) return;
+      var g = L.featureGroup(), all = [];
+      var PAL = ['#ff6a00', '#e6194b', '#9b30ff', '#00a86b', '#0070ff'];
+      parts.forEach(function(c, idx) {
+        if (!c || !c.length) return;
+        all = all.concat(c);
+        var col = labels ? PAL[idx % PAL.length] : '#ff6a00';
+        if (c.length > 1) {
+          L.polyline(c, { color: '#ffffff', opacity: 0.95, weight: 10, interactive: false }).addTo(g);
+          L.polyline(c, { color: col, opacity: 1, weight: 6, interactive: false }).addTo(g);
+        } else {
+          L.circleMarker(c[0], { radius: 9, color: '#ffffff', weight: 3, fillColor: col, fillOpacity: 1, interactive: false }).addTo(g);
+        }
+        if (labels && labels[idx]) {
+          var mid = c[Math.floor(c.length / 2)];
+          L.marker(mid, { interactive: false, icon: L.divIcon({ className: '', iconSize: [22, 22], iconAnchor: [11, 30],
+            html: '<div style="width:22px;height:22px;border-radius:11px;background:' + col + ';color:#fff;font:700 13px/22px sans-serif;text-align:center;border:2px solid #fff">' + labels[idx] + '</div>' }) }).addTo(g);
+        }
+      });
+      if (!all.length) return;
+      ovl.best = g.addTo(map);
+      window.__progMove = true;
+      if (all.length > 1) map.fitBounds(L.latLngBounds(all), { padding: [40, 40], maxZoom: 18 });
+      else map.setView(all[0], Math.max(map.getZoom(), 16));
+    },
     fitCoords: function(coords) {
       if (!coords || coords.length < 2) return;
       window.__progMove = true;
@@ -401,6 +431,8 @@ export default function MapScreen() {
     if (!coords) { mapJs('window.ActivityOverlay.setHighlight(null)'); return; }
     mapJs(`window.ActivityOverlay.setHighlight(${JSON.stringify(coords)}), window.ActivityOverlay.fitCoords(${JSON.stringify(coords)})`);
   };
+  // Speed card tile tapped (V100m...): show where that result was made.
+  const onShowBest = (parts: [number, number][][] | null, labels?: string[]) => mapJs(`window.ActivityOverlay.setBest(${JSON.stringify(parts)}, ${JSON.stringify(labels ?? null)})`);
   // Remembered so the colours survive the map page loading after the panel computed them.
   const colouredRef = useRef<string | null>(null);
   const onPanelColoured = (segs: { color: string; coords: [number, number][] }[], casing: string) => {
@@ -1049,7 +1081,7 @@ export default function MapScreen() {
         </View>
       )}
       {smlPath && !statsFailed ? (
-        <SpeedStatsPanel smlPath={smlPath} onFailed={() => setStatsFailed(true)} title={activity.activity_type} />
+        <SpeedStatsPanel smlPath={smlPath} onFailed={() => setStatsFailed(true)} title={activity.activity_type} onShowRange={onShowBest} />
       ) : smlResolved ? (
         <>
         {!smlPath && (

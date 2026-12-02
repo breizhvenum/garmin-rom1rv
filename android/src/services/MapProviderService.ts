@@ -16,7 +16,8 @@ const DEFAULT_PROVIDER: MapProvider = 'ign';
 export async function getMapProvider(): Promise<MapProvider> {
   try {
     const v = await AsyncStorage.getItem(STORAGE_KEY);
-    if (v === 'ign' || v === 'osm' || v === 'cyclosm') return v;
+    if (v === 'osm') return 'cyclosm';   // OpenStreetMap standard is no longer offered: CyclOSM is the closest worldwide map
+    if (v === 'ign' || v === 'cyclosm') return v;
   } catch {}
   return DEFAULT_PROVIDER;
 }

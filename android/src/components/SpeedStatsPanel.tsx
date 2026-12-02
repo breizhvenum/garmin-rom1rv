@@ -23,7 +23,7 @@ const keyOf = (path: string, vmaxOn: boolean, vmaxKts: number, dopplerOn = true)
 
 // The result is also kept on the phone (reading the SML takes ~5 s, so it is done once per activity).
 // Bump the version when the calculation changes so old figures are not shown.
-const STORE_PREFIX = 'speedstats_v4:';
+const STORE_PREFIX = 'speedstats_v5:';
 function store(): any { try { return require('@react-native-async-storage/async-storage').default; } catch (e) { return null; } }
 async function loadStored(path: string): Promise<SpeedStats | null> {
   try { const st = store(); if (!st) return null; const v = await st.getItem(STORE_PREFIX + path); return v ? JSON.parse(v) : null; } catch (e) { return null; }
@@ -40,7 +40,7 @@ const hms = (ms: number) => {
 const CARD = L('N,NNE,NE,ENE,E,ESE,SE,SSE,S,SSO,SO,OSO,O,ONO,NO,NNO', 'N,NNE,NE,ENE,E,ESE,SE,SSE,S,SSW,SW,WSW,W,WNW,NW,NNW').split(',');
 const card = (deg: number | null) => deg === null ? '--' : `${CARD[Math.round((((deg % 360) + 360) % 360) / 22.5) % 16]} (${Math.round(deg)}°)`;
 
-export default function SpeedStatsPanel({ smlPath, onFailed, title }: { smlPath: string; onFailed: () => void; title?: string }) {
+export default function SpeedStatsPanel({ smlPath, onFailed, title, onShowRange }: { smlPath: string; onFailed: () => void; title?: string; onShowRange?: (parts: [number, number][][] | null, labels?: string[]) => void }) {
   const theme = useV3Theme();
   // The acceleration filter (1.8) is always on. The Vmax filter ("filter an aberrant Vmax", ceiling in kts,
   // format 0.0, default 40.0) is ALWAYS on when an activity opens; the box / value only change the current
@@ -87,6 +87,38 @@ export default function SpeedStatsPanel({ smlPath, onFailed, title }: { smlPath:
       return { raw: gpxToPoints(xml), hr: gpxHeartRate(xml) };
     }
     return { raw: readSmlPoints(await RNFS.readFile(smlPath, 'utf8')), hr: null };
+  }
+
+  // Tap a tile (V100m...): the stretch where that result was made is drawn on the map. Tap again to clear.
+  // The 5 x 10 s tile draws its 5 stretches, numbered, and lists them below; a row isolates one stretch.
+  const [shown, setShown] = useState<string | null>(null);
+  const [only, setOnly] = useState<number | null>(null);
+  const rawCache = useRef<{ path: string; raw: any[] } | null>(null);
+  useEffect(() => { setShown(null); setOnly(null); if (onShowRange) onShowRange(null); }, [smlPath, vmaxOn, vmaxKts, dopplerOn]);
+  async function showOnMap(key: string, pick: number | null = null, keep = false) {
+    if (!onShowRange || !stats) return;
+    if (pick === null && !keep && shown === key) { setShown(null); setOnly(null); onShowRange(null); return; }
+    const ranges = (stats.ranges && stats.ranges[key]) || [];
+    if (!ranges.length) { ToastAndroid.show(L('Position indisponible pour ce résultat', 'Position not available for this result'), ToastAndroid.SHORT); return; }
+    try {
+      if (!rawCache.current || rawCache.current.path !== smlPath) rawCache.current = { path: smlPath, raw: (await readRaw()).raw };
+      const pts = rawCache.current.raw.filter(p => isFinite(p.lat) && isFinite(p.lon) && isFinite(p.time));
+      const parts: [number, number][][] = [];
+      const labels: string[] = [];
+      ranges.forEach((r, idx) => {
+        if (pick !== null && idx !== pick) return;
+        let c = pts.filter(p => p.time >= r.tStart - 500 && p.time <= r.tEnd + 500).map(p => [p.lat, p.lon] as [number, number]);
+        if (c.length === 0 && pts.length) {   // no point inside the window: nearest one
+          let b = pts[0]; for (const p of pts) if (Math.abs(p.time - r.tStart) < Math.abs(b.time - r.tStart)) b = p;
+          c = [[b.lat, b.lon]];
+        }
+        if (c.length) { parts.push(c); labels.push(String(idx + 1)); }
+      });
+      if (!alive.current) return;
+      if (!parts.length) { ToastAndroid.show(L('Position indisponible pour ce résultat', 'Position not available for this result'), ToastAndroid.SHORT); return; }
+      setShown(key); setOnly(pick);
+      onShowRange(parts, key === 'top5x10s' ? labels : undefined);
+    } catch (e) { ToastAndroid.show(L('Impossible de lire la trace', 'Could not read the track'), ToastAndroid.SHORT); }
   }
 
   // Capture image of the session (no heart rate): built in a hidden WebView, then shared as a PNG.
@@ -159,13 +191,18 @@ export default function SpeedStatsPanel({ smlPath, onFailed, title }: { smlPath:
     sub: { color: theme.mutedText, fontSize: 11, marginTop: 1 },
     note: { color: theme.mutedText, fontSize: 12, marginTop: 6 },
   });
-  const Tile = ({ label, value, unit, big, sub }: { label: string; value: string; unit?: string; big?: boolean; sub?: string }) => (
-    <View style={s.tile}><View style={s.tileIn}>
-      <Text style={s.label}>{label}</Text>
-      <Text style={[s.value, big && s.big]}>{value}{unit && value !== '--' ? <Text style={s.label}> {unit}</Text> : null}</Text>
-      {!!sub && <Text style={s.sub}>{sub}</Text>}
-    </View></View>
-  );
+  const Tile = ({ label, value, unit, big, sub, rk }: { label: string; value: string; unit?: string; big?: boolean; sub?: string; rk?: string }) => {
+    const can = !!rk && !!onShowRange && value !== '--';
+    const on = can && shown === rk;
+    const body = (
+      <View style={[s.tileIn, on && { borderWidth: 2, borderColor: '#ff6a00' }]}>
+        <Text style={s.label}>{label}{can ? (on ? '  ◉' : '  ⌖') : ''}</Text>
+        <Text style={[s.value, big && s.big]}>{value}{unit && value !== '--' ? <Text style={s.label}> {unit}</Text> : null}</Text>
+        {!!sub && <Text style={s.sub}>{sub}</Text>}
+      </View>
+    );
+    return <View style={s.tile}>{can ? <TouchableOpacity activeOpacity={0.7} onPress={() => showOnMap(rk!)}>{body}</TouchableOpacity> : body}</View>;
+  };
 
   const FilterBox = (
     <View style={{ marginTop: 12, paddingHorizontal: 4 }}>
@@ -233,18 +270,38 @@ export default function SpeedStatsPanel({ smlPath, onFailed, title }: { smlPath:
         </View>
         <View style={s.grid}>
           <Tile label={L("Distance totale", "Total distance")} value={(stats.distanceM / 1000).toFixed(2)} unit="km" />
-          <Tile label="Vmax" value={kts(stats.vmax)} unit="kts" big />
-          <Tile label="V10s" value={kts(stats.v10s)} unit="kts" big />
-          <Tile label={L("Top 5 × 10s (moy.)", "Top 5 × 10s (avg)")} value={kts(stats.top5x10s)} unit="kts" big />
-          <Tile label="V100m" value={kts(stats.v100m)} unit="kts" />
-          <Tile label="V500m" value={kts(stats.v500m)} unit="kts" />
-          <Tile label="V1000m" value={kts(stats.v1000m)} unit="kts" />
-          <Tile label={L("V1852m (1 mille)", "V1852m (1 nautical mile)")} value={kts(stats.v1852m)} unit="kts" />
-          <Tile label="V10km" value={kts(stats.v10000m)} unit="kts" />
-          <Tile label="Alpha 500" value={kts(stats.a500)} unit="kts" big />
+          <Tile label="Vmax" value={kts(stats.vmax)} rk="vmax" unit="kts" big />
+          <Tile label="V10s" value={kts(stats.v10s)} rk="v10s" unit="kts" big />
+          <Tile label={L("Top 5 × 10s", "Top 5 × 10s")} value={kts(stats.top5x10s)} unit="kts" big rk="top5x10s" />
+          {shown === 'top5x10s' && stats.ranges.top5x10s && stats.ranges.top5x10s.length > 0 ? (
+          <View style={{ width: '100%', paddingHorizontal: 4, paddingTop: 4, paddingBottom: 4 }}>
+            <Text style={[s.label, { marginBottom: 4 }]}>{L('Détail des 5 × 10 s (touche une ligne pour la voir seule)', 'The 5 × 10 s in detail (tap a row to see it alone)')}</Text>
+            {stats.ranges.top5x10s.map((r, idx) => {
+              const d0 = new Date(r.tStart), p2 = (n: number) => String(n).padStart(2, '0');
+              const COL = ['#ff6a00', '#e6194b', '#9b30ff', '#00a86b', '#0070ff'][idx % 5];
+              return (
+                <TouchableOpacity key={idx} activeOpacity={0.7} onPress={() => showOnMap('top5x10s', only === idx ? null : idx, true)}
+                  style={{ flexDirection: 'row', alignItems: 'center', paddingVertical: 6, paddingHorizontal: 8, marginBottom: 4, borderRadius: 8, backgroundColor: theme.cardNested, borderWidth: only === idx ? 2 : 0, borderColor: COL }}>
+                  <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: COL, alignItems: 'center', justifyContent: 'center' }}>
+                    <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>{idx + 1}</Text>
+                  </View>
+                  <Text style={{ color: theme.text, fontSize: 16, fontWeight: '700', marginLeft: 10 }}>{r.speed !== undefined ? r.speed.toFixed(2) : '--'} <Text style={s.label}>kts</Text></Text>
+                  <Text style={[s.label, { marginLeft: 'auto' }]}>{`${p2(d0.getHours())}:${p2(d0.getMinutes())}:${p2(d0.getSeconds())}`}</Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        ) : null}
+          <Tile label="V100m" value={kts(stats.v100m)} rk="v100m" unit="kts" />
+          <Tile label="V500m" value={kts(stats.v500m)} rk="v500m" unit="kts" />
+          <Tile label="V1000m" value={kts(stats.v1000m)} rk="v1000m" unit="kts" />
+          <Tile label={L("V1852m (1 mille)", "V1852m (1 nautical mile)")} value={kts(stats.v1852m)} unit="kts" rk="v1852m" />
+          <Tile label="V10km" value={kts(stats.v10000m)} rk="v10000m" unit="kts" />
+          <Tile label="Alpha 500" value={kts(stats.a500)} rk="a500" unit="kts" big />
           {stats.hrAvg ? <Tile label={L("♥ FC moyenne", "♥ Avg HR")} value={String(stats.hrAvg)} unit="bpm" /> : null}
           {stats.hrMax ? <Tile label={L("♥ FC max", "♥ Max HR")} value={String(stats.hrMax)} unit="bpm" /> : null}
         </View>
+        {onShowRange ? <Text style={s.note}>{L('⌖ Touche une vitesse pour voir où elle a été réalisée sur la carte.', '⌖ Tap a speed to see where it was made on the map.')}</Text> : null}
         <Text style={s.note}>{L('Vent : ', 'Wind: ')}{stats.windSource || '--'}{meteo ? ` · ${meteo}` : ''}{!vmaxOn ? L(' · Vmax non filtrée', ' · Vmax not filtered') : (vmaxKts !== VMAX_DEFAULT ? L(` · plafond ${vmaxKts.toFixed(1)} kts`, ` · ceiling ${vmaxKts.toFixed(1)} kts`) : '')}</Text>
         {FilterBox}
       </View>

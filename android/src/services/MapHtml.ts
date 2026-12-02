@@ -62,12 +62,10 @@ export function mapTileLayersJs(defaultProvider: MapProvider, cacheDirUri: strin
   (_layers['${defaultProvider}'] || ign).addTo(map);
   L.control.layers({
     '${MAP_PROVIDER_LABELS.ign}': ign,
-    '${MAP_PROVIDER_LABELS.osm}': osm,
     '${MAP_PROVIDER_LABELS.cyclosm}': cyclosm,
   }, null, { position: 'topright', collapsed: false }).addTo(map);
   var _layerNameToKey = {
     '${MAP_PROVIDER_LABELS.ign}': 'ign',
-    '${MAP_PROVIDER_LABELS.osm}': 'osm',
     '${MAP_PROVIDER_LABELS.cyclosm}': 'cyclosm',
   };
   map.on('baselayerchange', function(e) {

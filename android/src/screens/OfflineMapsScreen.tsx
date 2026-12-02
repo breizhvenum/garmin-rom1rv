@@ -27,7 +27,7 @@ function L(fr: string, en: string): string { return __isFr ? fr : en; } // hoist
 // browsing tiles themselves stream online — you need signal to *choose* an area, not to use it
 // later. Works identically on iOS, iPadOS and Android.
 
-const PROVIDERS: MapProvider[] = ['osm', 'cyclosm', 'ign'];
+const PROVIDERS: MapProvider[] = ['cyclosm', 'ign'];
 
 // Zoom-level presets keep the tile count sane and prevent a giant continent-wide download.
 // z12≈city, z15≈street, z17≈building. Higher detail = exponentially more tiles.
@@ -105,7 +105,7 @@ export default function OfflineMapsScreen() {
   const s = styles(theme);
   const webRef = useRef<WebView>(null);
 
-  const [provider, setProvider] = useState<MapProvider>('osm');
+  const [provider, setProvider] = useState<MapProvider>('cyclosm');
   const [detail, setDetail] = useState<keyof typeof DETAIL>('standard');
   const [bbox, setBbox] = useState<RegionBBox | null>(null);
   const [name, setName] = useState('');
@@ -120,7 +120,7 @@ export default function OfflineMapsScreen() {
   const [mapUri, setMapUri] = useState<string | null>(null);
   useEffect(() => {
     const path = `${RNFS.CachesDirectoryPath}/sommet_offline_map.html`;
-    RNFS.writeFile(path, buildOfflineMapHtml('osm', TILE_CACHE_DIR_URI), 'utf8')
+    RNFS.writeFile(path, buildOfflineMapHtml('cyclosm', TILE_CACHE_DIR_URI), 'utf8')
       .then(() => setMapUri(`file://${path}`))
       .catch(() => setMapUri(null));
   }, []);

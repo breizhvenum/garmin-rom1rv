@@ -29,7 +29,7 @@ export function CoordinatePicker({
   onPick: (lat: number, lon: number) => void;
 }) {
   const t = useV3Theme();
-  const [provider, setProvider] = useState<MapProvider>('osm');
+  const [provider, setProvider] = useState<MapProvider>('cyclosm');
   // The currently-pinned point. Starts at whatever the setting already holds, so opening the
   // picker shows where the watch thinks home is rather than a blank world map.
   const [lat, setLat] = useState(initialLat);
