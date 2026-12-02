@@ -1065,12 +1065,12 @@ export default function SettingsScreen() {
       <View style={styles.section} onLayout={recordCard('backup')}>
         <View style={styles.cardHead}>
           <IconBadge icon="backup" />
-          <Text style={styles.cardTitle}>Backup &amp; restore</Text>
+          <Text style={styles.cardTitle}>{L('Sauvegarde et restauration', 'Backup & restore')}</Text>
         </View>
         <Text style={styles.sectionDesc}>
-          Back up your watch and app data, and restore from a backup.
+          {L('Sauvegardez les données de votre montre et de l\'appli, et restaurez-les depuis une sauvegarde.', 'Back up your watch and app data, and restore from a backup.')}
         </Text>
-        <Button label={'Open backup & restore…'} icon="backup" variant="outline"
+        <Button label={L('Ouvrir la sauvegarde et la restauration…', 'Open backup & restore…')} icon="backup" variant="outline"
           onPress={() => navigation.navigate('Backup')} style={{ marginTop: 10 }} />
       </View>
 

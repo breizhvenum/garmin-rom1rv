@@ -663,8 +663,8 @@ const fr = {
   garminPoiOnDeviceEmpty: "Aucun POI sur l'appareil.",
 
   // BackupScreen (v2.3.2 beta) — Ambit firmware backup
-  backupButton:      'Backup',
-  backupScreenTitle: 'Backup',
+  backupButton:      'Sauvegarde',
+  backupScreenTitle: 'Sauvegarde',
   // v3.0 UI port - real "Backup & Restore" card (BackupPage.qml parity, 2026-08-09).
   // Restore itself is deferred - see NavBackupService.ts's own header comment on why.
   backupNavSection: 'Sauvegarde de la navigation',
