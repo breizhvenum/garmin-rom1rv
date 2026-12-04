@@ -161,17 +161,23 @@ export default function SpeedStatsPanel({ smlPath, onFailed, title, onShowRange 
     // let "please wait..." draw first: the computation below is synchronous
     setTimeout(async () => {
       try {
+        const T0 = Date.now();
         const { raw, hr } = await readRaw();
+        const T1 = Date.now();
         // wind of the day first (5 s at most), so the alpha is computed only once
         const m = await Promise.race([fetchMeteoVent(raw), new Promise<null>(r => setTimeout(() => r(null), 5000))]);
+        const T2 = Date.now();
         if (!alive.current) return;
         const res = analyseSession(raw, m ? m.dir : null, true, dopplerCapable && dopplerOn, vmaxOn ? vmaxKts : null);   // FIT: Doppler ticked by default; SML keeps positions only
         if (!res) { setBusy(false); onFailed(); return; }
+        const T3 = Date.now();
         res.hrAvg = hr ? hr.avg : null; res.hrMax = hr ? hr.max : null;
+        const secs = (a: number, b: number) => ((b - a) / 1000).toFixed(1);
+        const timing = L(` · lecture ${secs(T0, T1)} s, météo ${secs(T1, T2)} s, calcul ${secs(T2, T3)} s`, ` · reading ${secs(T0, T1)} s, weather ${secs(T1, T2)} s, computing ${secs(T2, T3)} s`);
         cache.set(k, res);
         saveStored(k, res);
         setStats(res); setBusy(false);
-        setMeteo(m ? L(`météo ${card(m.dir)}, ${Math.round(m.vitesse / 1.852)} kts`, `weather ${card(m.dir)}, ${Math.round(m.vitesse / 1.852)} kts`) : L('météo indisponible', 'weather unavailable'));
+        setMeteo((m ? L(`météo ${card(m.dir)}, ${Math.round(m.vitesse / 1.852)} kts`, `weather ${card(m.dir)}, ${Math.round(m.vitesse / 1.852)} kts`) : L('météo indisponible', 'weather unavailable')) + timing);
       } catch (e) {
         if (alive.current) { setBusy(false); onFailed(); }
       }

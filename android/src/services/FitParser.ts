@@ -127,25 +127,49 @@ export function base64ToBytes(b64: string): Uint8Array {
 }
 
 /** Points for analyseSession() from a GPX: lat/lon/time, and the Doppler speed (m/s) when the file carries one
- *  (<gpxtpx:speed> / <speed>). No speed tag -> dopplerSpeed null, so the analysis runs on positions only. */
+ *  (<gpxtpx:speed> / <speed>). No speed tag -> dopplerSpeed null, so the analysis runs on positions only.
+ *  Single linear pass with indexOf (no regex over the whole file: a multi-megabyte, 3-hour track stays fast on a phone). */
 export function gpxToPoints(xml: string): any[] {
   const pts: any[] = [];
-  const re = /<trkpt\b([^>]*)>([\s\S]*?)<\/trkpt>/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(xml)) !== null) {
-    const lat = /lat="([^"]+)"/.exec(m[1]), lon = /lon="([^"]+)"/.exec(m[1]);
-    const tm = /<time>([^<]+)<\/time>/.exec(m[2]);
-    if (!lat || !lon || !tm) continue;
-    const time = Date.parse(tm[1]);
-    const la = parseFloat(lat[1]), lo = parseFloat(lon[1]);
-    if (isNaN(time) || isNaN(la) || isNaN(lo) || Math.abs(la) > 90 || Math.abs(lo) > 180) continue;
-    const sp = /<(?:[A-Za-z0-9]+:)?speed>([^<]+)<\/(?:[A-Za-z0-9]+:)?speed>/.exec(m[2]);
-    const v = sp ? parseFloat(sp[1]) : NaN;
+  let pos = 0;
+  while (true) {
+    const a = xml.indexOf('<trkpt', pos);
+    if (a < 0) break;
+    const tagEnd = xml.indexOf('>', a);
+    if (tagEnd < 0) break;
+    const selfClosed = xml.charCodeAt(tagEnd - 1) === 47;   // "/>"
+    const close = selfClosed ? tagEnd : xml.indexOf('</trkpt>', tagEnd);
+    if (close < 0) break;
+    pos = selfClosed ? tagEnd + 1 : close + 8;
+    if (selfClosed) continue;
+    const head = xml.substring(a + 6, tagEnd);
+    const body = xml.substring(tagEnd + 1, close);
+    const la = attrNum(head, 'lat="'), lo = attrNum(head, 'lon="');
+    const t0 = body.indexOf('<time>');
+    if (la === null || lo === null || t0 < 0) continue;
+    const t1 = body.indexOf('</time>', t0);
+    if (t1 < 0) continue;
+    const time = Date.parse(body.substring(t0 + 6, t1));
+    if (isNaN(time) || Math.abs(la) > 90 || Math.abs(lo) > 180) continue;
+    let v = NaN;
+    const s0 = body.indexOf('speed>');
+    if (s0 >= 0 && body.charCodeAt(s0 - 1) !== 47) {          // opening <speed> / <ns3:speed>
+      const s1 = body.indexOf('<', s0 + 6);
+      if (s1 > 0) v = parseFloat(body.substring(s0 + 6, s1));
+    }
     pts.push({ lat: la, lon: lo, time, dopplerSpeed: isFinite(v) && v >= 0 ? v : null, sat: null, hdop: null });
   }
   if (pts.length < 2) throw new Error('not enough GPS points');
   pts.sort((a, b) => a.time - b.time);
   return pts;
+}
+function attrNum(head: string, key: string): number | null {
+  const k = head.indexOf(key);
+  if (k < 0) return null;
+  const e = head.indexOf('"', k + key.length);
+  if (e < 0) return null;
+  const n = parseFloat(head.substring(k + key.length, e));
+  return isNaN(n) ? null : n;
 }
 
 /** Whole-session heart rate (average, max) from the FIT records; null when the file has no heart rate. */
@@ -157,10 +181,18 @@ export function fitHeartRate(bytes: Uint8Array): { avg: number; max: number } | 
   return { avg: Math.round(sum / v.length), max };
 }
 
-/** Same from a GPX (gpxtpx:hr / hr tags). */
+/** Same from a GPX: <hr> with any namespace prefix (gpxtpx:hr, ns3:hr...). */
 export function gpxHeartRate(xml: string): { avg: number; max: number } | null {
-  const re = /<(?:gpxtpx:)?hr>\s*(\d+)\s*<\/(?:gpxtpx:)?hr>/g;
-  let m: RegExpExecArray | null, sum = 0, n = 0, max = 0;
-  while ((m = re.exec(xml)) !== null) { const h = +m[1]; if (h > 30 && h < 250) { sum += h; n++; if (h > max) max = h; } }
+  let sum = 0, n = 0, max = 0, p = 0;
+  while (true) {
+    const a = xml.indexOf('hr>', p);
+    if (a < 0) break;
+    p = a + 3;
+    if (xml.charCodeAt(a - 1) !== 58 && xml.charCodeAt(a - 1) !== 60) continue;   // ":hr>" or "<hr>" (opening tag only)
+    const e = xml.indexOf('<', p);
+    if (e < 0) break;
+    const h = parseInt(xml.substring(p, e), 10);
+    if (h > 30 && h < 250) { sum += h; n++; if (h > max) max = h; }
+  }
   return n ? { avg: Math.round(sum / n), max } : null;
 }
