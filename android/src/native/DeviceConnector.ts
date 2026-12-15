@@ -10,7 +10,6 @@
  *   - AmbitUsbModule  → Suunto Ambit 1/2/3 via USB OTG + libambit (NDK)
  *
  * Implémentations futures possibles :
- *   - GarminBleModule  → Garmin via Bluetooth LE
  *   - PolarUsbModule   → Polar via USB
  *   - GpxFileImport    → import manuel de fichiers GPX (aucun hardware requis)
  */

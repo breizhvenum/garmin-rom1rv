@@ -787,7 +787,7 @@ export default function SettingsScreen() {
           <Text style={styles.cardTitle}>{t.connectionsSection}</Text>
         </View>
         <Text style={styles.sectionDesc}>
-          {L('Connexion par le câble de la montre ou par Bluetooth : compatible Forerunner 255, en test sur les autres montres. En cas d\'échec, utilisez le câble. Lecture seule : rien n\'est écrit sur la montre.', 'Connect with the watch cable or over Bluetooth: compatible with the Forerunner 255, being tested on other watches. If it fails, use the cable. Read-only: nothing is written to the watch.')}
+          {L('Connexion par le câble de la montre : compatible Forerunner 255, en test sur les autres montres. Lecture seule : rien n\'est écrit sur la montre.', 'Connect with the watch cable: compatible with the Forerunner 255, being tested on other watches. Read-only: nothing is written to the watch.')}
         </Text>
         <ConnectionRow
           name="basedevitesse.com"
